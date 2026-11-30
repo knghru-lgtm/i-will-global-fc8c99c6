@@ -968,19 +968,6 @@ api.post('/telephony/dial', async (req, res) => {
   }
 });
 
-api.post('/telephony/twiml/outbound', (req, res) => {
-  const to = req.body?.To || req.query?.To;
-  const callerId = req.body?.CallerId || req.query?.CallerId || '+16024569681';
-  res.type('text/xml');
-  res.send(`<?xml version="1.0" encoding="UTF-8"?>
-<Response>
-  <Say voice="Polly.Joanna">Connecting Medicare Helpline by I Will Global. Please hold.</Say>
-  <Dial callerId="${callerId}" record="record-from-answer-dual">
-    <Number>${to}</Number>
-  </Dial>
-</Response>`);
-});
-
 // ------------------------------------------------------------------ Google Cloud Automated Backup & Disaster Recovery
 api.get('/backup/status', async (req, res) => {
   if (req.user?.role !== 'admin' && req.user?.role !== 'manager') {

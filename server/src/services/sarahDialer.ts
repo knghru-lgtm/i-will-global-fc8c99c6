@@ -1746,6 +1746,28 @@ export async function handleSarahWebhook(payload: any) {
     next_call_dispatched: nextDispatched,
   });
 
+  // Asynchronous Post-Call AI Intelligence & Sentiment Analysis
+  setImmediate(() => {
+    void (async () => {
+      try {
+        const { analyzeSarahCallAndPersist } = await import('./sarahCallAnalytics.ts');
+        await analyzeSarahCallAndPersist({
+          leadId: relatedId || null,
+          callId,
+          callerName: prospectRow?.first_name ? `${prospectRow.first_name} ${prospectRow.last_name || ''}`.trim() : undefined,
+          callerPhone: prospectRow?.phone || undefined,
+          conversationText: `${summary || ''}\nDisposition: ${dispositionLabel || ''}\nAppointment: ${selectedApptType || 'none'}`,
+          mode: 'outbound',
+          productInterest: prospectRow?.interest || undefined,
+          hadAppointment: Boolean(selectedApptType),
+          hadTransfer: dispositionLabel === 'Warm Transfer Completed' || Boolean(selectedApptType === 'In-Person'),
+        });
+      } catch (err: any) {
+        console.error('[Post-Call AI Summary Error]', err?.message || err);
+      }
+    })();
+  });
+
   return {
     ok: true,
     success: true,

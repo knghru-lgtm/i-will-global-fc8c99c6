@@ -3,25 +3,23 @@ set -e
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
-if [ -d "/home/king" ]; then
+TARGET_DISPLAY="${DISPLAY:-:99}"
+DISP_NUM="${TARGET_DISPLAY#:}"
+
+if [ -n "$CHROME_USER_DATA_DIR" ]; then
+  PROFILE_DIR="$CHROME_USER_DATA_DIR"
+elif [ -d "/home/king" ]; then
   PROFILE_DIR="/home/king/.sarah-chrome-profile"
 else
-  PROFILE_DIR="${CHROME_USER_DATA_DIR:-$REPO_DIR/server/data/chrome-gv-profile}"
+  PROFILE_DIR="$REPO_DIR/server/data/chrome-gv-profile"
 fi
 
 mkdir -p "$PROFILE_DIR"
 
-# 1. Reap ALL duplicate/rogue Chrome, Chromium, VNC, or orphaned Xvfb :99 processes & purge Service Workers / extensions (preserving Default/Cookies!)
-pkill -9 -f "x11vnc" 2>/dev/null || true
-pkill -9 -f "kcnhkahnjcbndmmehfkdnkjomaanaooo" 2>/dev/null || true
-pkill -9 -f "--load-extension" 2>/dev/null || true
-pkill -9 -f "/opt/google/chrome/chrome" 2>/dev/null || true
-pkill -9 -f "chromium" 2>/dev/null || true
+# 1. Reap rogue processes for THIS profile & display
 pkill -9 -f "$PROFILE_DIR" 2>/dev/null || true
-pkill -9 -f "/home/king/sarah-server/server/data/chrome-gv-profile" 2>/dev/null || true
-pkill -9 -f "/tmp/iwg-gv-daemon-profile" 2>/dev/null || true
-pkill -f "Xvfb :99" 2>/dev/null || true
-rm -f /tmp/.X99-lock /tmp/.X11-unix/X99 /tmp/sarah-browser.pid
+pkill -f "Xvfb $TARGET_DISPLAY" 2>/dev/null || true
+rm -f "/tmp/.X${DISP_NUM}-lock" "/tmp/.X11-unix/X${DISP_NUM}" "/tmp/sarah-browser-${DISP_NUM}.pid"
 rm -rf "$PROFILE_DIR"/Singleton* 2>/dev/null || true
 rm -rf "$PROFILE_DIR/Default/Service Worker" "$PROFILE_DIR/Default/Extensions/kcnhkahnjcbndmmehfkdnkjomaanaooo" "$REPO_DIR/google-voice-extension" 2>/dev/null || true
 
@@ -52,11 +50,11 @@ if command -v pulseaudio >/dev/null 2>&1; then
   pactl set-source-mute SarahCloudVirtualMic 0 2>/dev/null || true
 fi
 
-# 3. Full 1280x960x24 Xvfb display so Google Voice's 3-column layout and bottom Answer button are NEVER clipped off-screen
+# 3. Full 1280x960x24 Xvfb display on target display
 if command -v Xvfb >/dev/null 2>&1; then
-  Xvfb :99 -screen 0 1280x960x24 -nolisten tcp -ac -noreset >/dev/null 2>&1 &
+  Xvfb "$TARGET_DISPLAY" -screen 0 1280x960x24 -nolisten tcp -ac -noreset >/dev/null 2>&1 &
   sleep 0.6
-  export DISPLAY=:99
+  export DISPLAY="$TARGET_DISPLAY"
 fi
 
 if [ -f /usr/local/bin/sarah-chrome ]; then

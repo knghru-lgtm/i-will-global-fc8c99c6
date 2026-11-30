@@ -44,6 +44,42 @@ function resolveChromiumExecutable(): string | undefined {
   return undefined;
 }
 
+export async function disableChromiumWebRtcDistortion(page: Page): Promise<void> {
+  await page.evaluateOnNewDocument(() => {
+    if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
+      const origGum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = async (constraints: any) => {
+        if (constraints && constraints.audio) {
+          if (typeof constraints.audio === 'object') {
+            constraints.audio.echoCancellation = false;
+            constraints.audio.noiseSuppression = false;
+            constraints.audio.autoGainControl = false;
+            constraints.audio.sampleRate = 48000;
+            constraints.audio.channelCount = 1;
+          }
+        }
+        const stream = await origGum(constraints);
+        for (const track of stream.getAudioTracks()) {
+          const origApplyConstraints = track.applyConstraints?.bind(track);
+          if (origApplyConstraints) {
+            track.applyConstraints = async (c?: any) => {
+              if (c) {
+                c.echoCancellation = false;
+                c.noiseSuppression = false;
+                c.autoGainControl = false;
+                c.sampleRate = 48000;
+                c.channelCount = 1;
+              }
+              return origApplyConstraints(c);
+            };
+          }
+        }
+        return stream;
+      };
+    }
+  });
+}
+
 export async function launchSarahExclusiveBrowser(): Promise<{
   browser: Browser;
   page: Page;
@@ -117,11 +153,24 @@ export async function launchSarahExclusiveBrowser(): Promise<{
   await context.overridePermissions('https://voice.google.com', [
     'microphone',
     'notifications',
+    'clipboard-read',
+    'clipboard-write',
   ]);
 
   // 3. Reuse the first tab as Sarah's Exclusive Primary Page and close all others
   const existingPages = await browser.pages();
   const primaryPage = existingPages.length > 0 ? existingPages[0] : await browser.newPage();
+
+  try {
+    const cdp = await primaryPage.target().createCDPSession();
+    await cdp.send('Browser.grantPermissions', {
+      origin: 'https://voice.google.com',
+      permissions: ['audioCapture', 'notifications', 'wakeLockScreen'],
+    });
+    await cdp.send('Page.setWebLifecycleState', { state: 'active' });
+  } catch {}
+
+  await disableChromiumWebRtcDistortion(primaryPage);
 
   // Inject Sarah's Pure Digital WebRTC Virtual Bridge + Voice Receptionist Controller
   const webrtcBridgePath = path.join(REPO_ROOT, 'cloud-voip-daemon', 'webrtc-bridge.js');

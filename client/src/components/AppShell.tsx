@@ -9,6 +9,7 @@ import { RunningLateModal } from './RunningLateModal';
 import { ChangePasswordModal } from './ChangePasswordModal';
 import { CallPanel } from './CallPanel';
 import { WarmTransferModal } from './WarmTransferModal';
+import { LiveCallBanner } from './LiveCallBanner';
 import { api } from '../lib/api';
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -56,18 +57,24 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     window.addEventListener('iwg-sarah-status-changed', refreshSarah);
     window.addEventListener('open-sarah-ai-control', openSarahOutbound);
 
-    // Subscribe to real-time inbound call events on (480) 331-9455 to silently update CRM leads/activities
-    // (Sarah picks up internally through the cloned app without triggering the user's cell phone or speaker)
+    // Subscribe to real-time inbound call events on (480) 331-9455 to alert agents and update CRM leads/activities
     let es: EventSource | null = null;
     try {
       const token = localStorage.getItem('iwg_token');
       if (token && typeof EventSource !== 'undefined') {
         es = new EventSource(`/api/stream?token=${encodeURIComponent(token)}`);
-        es.addEventListener('inbound_call_ringing', () => {
+        const dispatchLive = (type: string, ev: MessageEvent) => {
+          try {
+            const data = JSON.parse(ev.data || '{}');
+            window.dispatchEvent(new CustomEvent('iwg-live-call-event', { detail: { type, ...data } }));
+          } catch {}
           try {
             window.dispatchEvent(new CustomEvent('iwg-lead-updated'));
           } catch {}
-        });
+        };
+        es.addEventListener('inbound_call_ringing', (ev) => dispatchLive('inbound_call_ringing', ev));
+        es.addEventListener('warm_transfer_incoming', (ev) => dispatchLive('warm_transfer_incoming', ev));
+        es.addEventListener('sarah_call_analyzed', (ev) => dispatchLive('sarah_call_analyzed', ev));
       }
     } catch {}
 
@@ -272,6 +279,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
       {/* Main Content Layout */}
       <div className="main-layout">
+        {/* Real-Time Live Inbound Call Chime & Alert Banner */}
+        <LiveCallBanner />
+
         {/* Top Header */}
         <header className="top-header">
           {/* Mobile Hamburger Toggle Button */}

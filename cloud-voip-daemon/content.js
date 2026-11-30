@@ -28,7 +28,7 @@
   const OPENING_GREETING =
     'Thank you for calling IWG Insurance and Financial Services, where we serve as your 100% free fiduciary advisory representing over 104 premier carriers with zero broker fees. This is Sarah speaking. How may I direct your call today?';
   const AFTER_HOURS_GREETING =
-    'Thank you for calling I Will Global. Our office is currently closed. Our regular business hours are Monday through Saturday from 9 AM to 7 PM Arizona time. Please call us back during normal business hours. Have a wonderful day.';
+    'Thank you for calling I Will Global. Our advisors are currently offline for the evening, but I am right here to get you scheduled for a dedicated telephone consultation during our regular business hours, Monday through Friday from 8 AM to 5 PM Arizona time. Whom do I have the pleasure of speaking with?';
 
   let autoAnswerEnabled = true;
   let standbyForCloud = false;
@@ -570,7 +570,7 @@
   }
 
   async function processCallerTurn(turnPayload) {
-    if (!callActive || !activeCallIsBusinessHours || isSpeaking || turnInFlight) return;
+    if (!callActive || isSpeaking || turnInFlight) return;
     if (Date.now() - lastSpeechEndedAt < 500) return;
 
     const spokenText = String(turnPayload?.message || '').trim();
@@ -623,6 +623,14 @@
       res.rest_text || '',
       null
     );
+
+    if (res.should_hangup) {
+      setTimeout(() => {
+        if (callActive && !isSpeaking) {
+          hangupActiveGoogleVoiceCall();
+        }
+      }, 1500);
+    }
   }
 
   // Listen for WebRTC audio & connection events from webrtc-bridge.js (MAIN world)
@@ -797,10 +805,9 @@
         '',
         null,
         () => {
-          if (!isBusinessHours) {
-            // After hours: cleanly terminate the call right after delivering the deterministic closed message
-            setTimeout(hangupActiveGoogleVoiceCall, 350);
-          }
+          // Callback after greeting completes:
+          // STRICT ANTI-HANGUP LOCK: Never hang up after greeting!
+          // Sarah stays attentively on the line to converse and schedule business-hours appointments.
         }
       );
     }
@@ -991,6 +998,17 @@
 
   function dismissNonCallPromotionalBanners() {
     try {
+      // 1. Auto-click any browser or in-app "Always allow" / mic / notification prompt
+      const allButtons = document.querySelectorAll('button, [role="button"]');
+      for (const btn of allButtons) {
+        const txt = (btn.textContent || '').trim();
+        const aria = (btn.getAttribute('aria-label') || '').trim();
+        if (/^(always allow|allow microphone|allow|got it|dismiss)$/i.test(txt) || /^always allow/i.test(aria)) {
+          btn.click();
+        }
+      }
+
+      // 2. Dismiss non-call promotional banners
       const promoBanners = document.querySelectorAll('gv-tel-registration-banner, gv-app-banner');
       for (const b of promoBanners) {
         if (!isElementVisible(b)) continue;

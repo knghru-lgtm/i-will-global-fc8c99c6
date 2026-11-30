@@ -458,3 +458,19 @@ export async function ensureSeeded(force = false) {
   console.log('✅ Database seeded with 20 I Will Global team members, leads, carriers, and sample records.');
 }
 
+const isMain = process.argv[1] && (process.argv[1].endsWith('seed.ts') || process.argv[1].endsWith('seed.js'));
+if (isMain) {
+  const force = process.argv.includes('--reset');
+  ensureSeeded(force)
+    .then(async () => {
+      const { closeDb } = await import('./index.ts');
+      await closeDb();
+      process.exit(0);
+    })
+    .catch((err) => {
+      console.error('Seed failed:', err);
+      process.exit(1);
+    });
+}
+
+

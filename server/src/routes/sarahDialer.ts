@@ -118,7 +118,7 @@ const PHOENIX_TZ = 'America/Phoenix';
 const BUSINESS_HOURS_LABEL = 'Monday through Saturday, 9:00 AM to 7:00 PM MST (America/Phoenix)';
 const AFTER_HOURS_CLOSED_GREETING =
   'Thank you for calling I Will Global. Our office is currently closed. Our regular business hours are Monday through Saturday from 9 AM to 7 PM Arizona time. Please call us back during normal business hours. Have a wonderful day.';
-const NATURAL_FEMALE_TWIML_VOICE = 'Polly.Joanna-Neural';
+const GOOGLE_NEURAL_VOICE_LABEL = 'Google.Vindemiatrix-Neural';
 
 function evaluatePhoenixBusinessHours(opts?: {
   forceWorkHours?: boolean;
@@ -274,7 +274,7 @@ sarahPublic.all('/inbound', async (req, res) => {
       if (isTwimlRequest) {
         res.setHeader('Content-Type', 'text/xml; charset=utf-8');
         return res.status(200).send(
-          `<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n  <Say voice="${NATURAL_FEMALE_TWIML_VOICE}" language="en-US">${escapeXml(AFTER_HOURS_CLOSED_GREETING)}</Say>\n  <Hangup/>\n</Response>`
+          `<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n  <Say voice="${GOOGLE_NEURAL_VOICE_LABEL}" language="en-US">${escapeXml(AFTER_HOURS_CLOSED_GREETING)}</Say>\n  <Hangup/>\n</Response>`
         );
       }
 
@@ -414,7 +414,7 @@ sarahPublic.all('/inbound', async (req, res) => {
           ? `  <Hangup/>`
           : `  <Redirect method="POST">${escapeXml(`${actionUrl}&timeout=1`)}</Redirect>`;
         return res.status(200).send(
-          `<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n  <Gather input="speech dtmf" speechTimeout="auto" language="en-US" action="${escapeXml(actionUrl)}" method="POST">\n    <Say voice="${NATURAL_FEMALE_TWIML_VOICE}" language="en-US">${escapeXml(openingGreeting)}</Say>\n  </Gather>\n${fallbackTag}\n</Response>`
+          `<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n  <Gather input="speech dtmf" speechTimeout="auto" language="en-US" action="${escapeXml(actionUrl)}" method="POST">\n    <Say voice="${GOOGLE_NEURAL_VOICE_LABEL}" language="en-US">${escapeXml(openingGreeting)}</Say>\n  </Gather>\n${fallbackTag}\n</Response>`
         );
       }
 
@@ -690,12 +690,12 @@ sarahPublic.all('/inbound', async (req, res) => {
           spokenReply ||
           'Please hold for just a moment while I connect you with King Amen Ra.';
         return res.status(200).send(
-          `<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n  <Say voice="${NATURAL_FEMALE_TWIML_VOICE}" language="en-US">${escapeXml(holdText)}</Say>\n  <Dial callerId="+14803319455">${escapeXml(targetPhone)}</Dial>\n</Response>`
+          `<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n  <Say voice="${GOOGLE_NEURAL_VOICE_LABEL}" language="en-US">${escapeXml(holdText)}</Say>\n  <Dial callerId="+14803319455">${escapeXml(targetPhone)}</Dial>\n</Response>`
         );
       }
       const actionUrl = `/api/sarah/inbound?format=twiml&session_id=${encodeURIComponent(callSessionKey)}${inboundLeadId ? `&lead_id=${encodeURIComponent(inboundLeadId)}` : ''}`;
       return res.status(200).send(
-        `<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n  <Gather input="speech dtmf" speechTimeout="auto" language="en-US" action="${escapeXml(actionUrl)}" method="POST">\n    <Say voice="${NATURAL_FEMALE_TWIML_VOICE}" language="en-US">${escapeXml(spokenReply)}</Say>\n  </Gather>\n  <Redirect method="POST">${escapeXml(`${actionUrl}&timeout=1`)}</Redirect>\n</Response>`
+        `<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n  <Gather input="speech dtmf" speechTimeout="auto" language="en-US" action="${escapeXml(actionUrl)}" method="POST">\n    <Say voice="${GOOGLE_NEURAL_VOICE_LABEL}" language="en-US">${escapeXml(spokenReply)}</Say>\n  </Gather>\n  <Redirect method="POST">${escapeXml(`${actionUrl}&timeout=1`)}</Redirect>\n</Response>`
       );
     }
 
@@ -1357,3 +1357,28 @@ sarahAuth.get('/calls/:call_id', async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+
+// 11. Run Immediate Post-Call AI Intelligence & Sentiment Analysis (Public & Authenticated)
+const handleAnalyzeCall = async (req: any, res: any) => {
+  try {
+    const { lead_id, call_id, caller_name, caller_phone, conversation_text, transcript, mode, product_interest, had_appointment, had_transfer } = req.body || {};
+    const { analyzeSarahCallAndPersist } = await import('../services/sarahCallAnalytics.ts');
+    const result = await analyzeSarahCallAndPersist({
+      leadId: lead_id,
+      callId: call_id,
+      callerName: caller_name,
+      callerPhone: caller_phone,
+      conversationText: String(conversation_text || transcript || ''),
+      mode: mode || 'inbound',
+      productInterest: product_interest,
+      hadAppointment: Boolean(had_appointment),
+      hadTransfer: Boolean(had_transfer),
+    });
+    res.json({ ok: true, analysis: result });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || 'Analysis failed' });
+  }
+};
+
+sarahPublic.post('/analyze-call', handleAnalyzeCall);
+sarahAuth.post('/analyze-call', handleAnalyzeCall);

@@ -1,0 +1,31 @@
+name: Deploy Sarah & IWG CRM to GCP VM (35.202.66.108)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  deploy-vm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy over SSH to 35.202.66.108
+        if: ${{ secrets.VM_SSH_KEY != '' }}
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VM_HOST || '35.202.66.108' }}
+          username: ${{ secrets.VM_USER || 'king' }}
+          key: ${{ secrets.VM_SSH_KEY }}
+          script: |
+            set -e
+            cd /home/king/sarah-server
+            git fetch origin main
+            git reset --hard origin/main
+            npm run build:api
+            node scripts/validate.cjs
+            pm2 restart sarah-server --update-env || pm2 start ecosystem.config.cjs --only sarah-server
+            pm2 restart sarah-daemon --update-env || true
+            pm2 restart sarah-watchdog --update-env || true
+            pm2 save --force
+            curl -fsS http://127.0.0.1:4000/watchdog/status.json | head -c 500

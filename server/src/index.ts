@@ -16,6 +16,9 @@ import { appointments, publicAppointments } from './routes/appointments.ts';
 import { auth, api, googleCallback } from './routes/api.ts';
 import { ai, inbox, publicApi } from './routes/ai.ts';
 import { sarahPublic, sarahAuth } from './routes/sarahDialer.ts';
+import { ericaRouter } from './routes/ericaRouter.ts';
+import { socialRouter, publicSocialRouter } from './routes/social.ts';
+import { metaSocialWebhook } from './routes/webhooksMetaSocial.ts';
 import { subscribe } from './realtime.ts';
 import {
   handleSarahVoiceSession,
@@ -427,6 +430,10 @@ export function createApp() {
   app.use('/api/google', googleCallback);
   app.use('/api/sarah', sarahPublic);
   app.use('/api/voice', sarahPublic);
+  app.use('/api/erica', ericaRouter);
+  app.use('/api/public', publicSocialRouter);
+  app.use('/webhooks', metaSocialWebhook);
+  app.use('/api/webhooks', metaSocialWebhook);
   const widgetDir = path.join(repoRoot, 'server', 'public');
   if (existsSync(widgetDir)) {
     app.use('/widget', express.static(widgetDir, { maxAge: '1h' }));
@@ -442,6 +449,7 @@ export function createApp() {
   app.use('/api/ai', ai);
   app.use('/api/inbox', inbox);
   app.use('/api/sarah', sarahAuth);
+  app.use('/api/social', socialRouter);
   app.use('/api', api);
 
   // Serve the built 100% online web app on Google Cloud (https://iwillglobal.com & https://voice.iwillglobal.com)
@@ -619,6 +627,12 @@ if (isMain) {
         startAutomatedCloudBackupScheduler();
       })
       .catch(() => {});
+
+    void import('./services/ericaAgentManager.ts')
+      .then(({ startEricaHourlyScheduler }) => {
+        startEricaHourlyScheduler();
+      })
+      .catch((err) => console.error('Erica Agent Manager scheduler error:', err?.message));
   });
 
   const gracefulShutdown = (sig: string) => {

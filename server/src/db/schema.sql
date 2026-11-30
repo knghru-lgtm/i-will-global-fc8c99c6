@@ -342,7 +342,7 @@ CREATE TABLE IF NOT EXISTS telephony_config (
   cnam TEXT DEFAULT 'MEDICARE BY IWG',
   stir_shaken_level TEXT DEFAULT 'A',
   branded_calling_enabled BOOLEAN NOT NULL DEFAULT TRUE,
-  twiml_app_sid TEXT,
+  google_voice_line TEXT DEFAULT '+14803319455',
   connection_id TEXT,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -354,12 +354,26 @@ CREATE TABLE IF NOT EXISTS settings (
   updated_at TIMESTAMPTZ DEFAULT now()
 );
 
+-- High-Performance 5M+ Record Indexes
 CREATE INDEX IF NOT EXISTS idx_leads_owner ON leads(owner_id);
 CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(status);
+CREATE INDEX IF NOT EXISTS idx_leads_phone ON leads(phone);
+CREATE INDEX IF NOT EXISTS idx_leads_status_created ON leads(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_leads_email ON leads(email);
 CREATE INDEX IF NOT EXISTS idx_clients_owner ON clients(owner_id);
+CREATE INDEX IF NOT EXISTS idx_clients_phone ON clients(phone);
+CREATE INDEX IF NOT EXISTS idx_clients_email ON clients(email);
 CREATE INDEX IF NOT EXISTS idx_opps_owner ON opportunities(owner_id);
 CREATE INDEX IF NOT EXISTS idx_policies_client ON policies(client_id);
 CREATE INDEX IF NOT EXISTS idx_acts_related ON activities(related_type, related_id);
 CREATE INDEX IF NOT EXISTS idx_acts_user ON activities(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_acts_type ON activities(type, created_at);
+CREATE INDEX IF NOT EXISTS idx_acts_phone ON activities(phone);
+CREATE INDEX IF NOT EXISTS idx_acts_status ON activities(status);
+CREATE INDEX IF NOT EXISTS idx_acts_completed ON activities(completed, due_at);
+CREATE INDEX IF NOT EXISTS idx_acts_phone_created ON activities(phone, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_leads_phone_created ON leads(phone, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_leads_status_updated ON leads(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_acts_related_created ON activities(related_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_acts_appointment_due ON activities(due_at) WHERE type = 'appointment';
 CREATE INDEX IF NOT EXISTS idx_msgs_conv ON messages(conversation_id, created_at);

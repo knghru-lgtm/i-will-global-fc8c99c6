@@ -161,6 +161,18 @@
         autoGainControl: false,
       };
     };
+    cloned.getConstraints = function () {
+      return {
+        sampleRate: 48000,
+        channelCount: 1,
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      };
+    };
+    cloned.applyConstraints = async function () {
+      return;
+    };
     return cloned;
   }
 

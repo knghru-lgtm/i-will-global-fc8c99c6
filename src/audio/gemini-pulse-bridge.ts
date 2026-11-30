@@ -16,7 +16,7 @@ export const MIN_OPENING_SCRIPT_PCM_BYTES = 96000; // >= 2.0s of 24kHz 16-bit mo
 export const INITIAL_BARGE_IN_GUARD_MS = 6000; // 6s immunity against connection static/click barge-in
 
 const AFTER_HOURS_CLOSED_GREETING =
-  'Thank you for calling I Will Global. Our office is currently closed. Our regular business hours are Monday through Saturday from 9 AM to 7 PM Arizona time. Please call us back during normal business hours. Have a wonderful day.';
+  'Thank you for calling I Will Global. Our advisors are currently offline for the evening, but I am right here to get you scheduled for a dedicated telephone consultation during our regular business hours, Monday through Friday from 8 AM to 5 PM Arizona time. Whom do I have the pleasure of speaking with?';
 
 const BUSINESS_HOURS_OPENING_GREETING =
   'Thank you for calling I Will Global Insurance and Financial Services. This is Sarah speaking. Whom do I have the pleasure of speaking with, and how may I help you today?';
@@ -184,6 +184,7 @@ export class GeminiVindemiatrixCallBridge {
   private reconnectTimer: NodeJS.Timeout | null = null;
   private drainTimer: NodeJS.Timeout | null = null;
   private firstByteWatchdogTimer: NodeJS.Timeout | null = null;
+  private pacerTimer: NodeJS.Timeout | null = null;
 
   private isRunning = false;
   private isSpeaking = false;
@@ -197,6 +198,15 @@ export class GeminiVindemiatrixCallBridge {
   private lastTelemetryFlushMs = 0;
   private onEndCallRequest?: () => void;
 
+  // DSP Audio QA & Jitter Buffer State:
+  private jitterBuffer: Buffer = Buffer.alloc(0);
+  private isPacing = false;
+  private dspUnderrunCount = 0;
+  private latestCallerRmsDb = -100;
+  private callerSpeechActiveSinceMs = 0;
+  private lastSpeechSampleMs = 0;
+  private turnCompleteReceived = false;
+
   constructor(opts?: { onEndCallRequest?: () => void }) {
     this.onEndCallRequest = opts?.onEndCallRequest;
   }
@@ -207,6 +217,8 @@ export class GeminiVindemiatrixCallBridge {
     pcmBytesSentToMic: number;
     scriptCompleted: boolean;
     parecAlive: boolean;
+    dspUnderrunCount: number;
+    latestCallerRmsDb: number;
   } {
     return {
       isRunning: this.isRunning,
@@ -214,16 +226,18 @@ export class GeminiVindemiatrixCallBridge {
       pcmBytesSentToMic: this.pcmBytesSentToMic,
       scriptCompleted: this.scriptCompleted,
       parecAlive: Boolean(this.parecProc && this.parecProc.exitCode === null && !this.parecProc.killed),
+      dspUnderrunCount: this.dspUnderrunCount,
+      latestCallerRmsDb: this.latestCallerRmsDb,
     };
   }
 
-  private spawnPacatPlayback(forceFlush = false): void {
+  private ensurePacatPlayback(forceFlush = false): void {
     if (
       this.pacatProc &&
       this.pacatProc.exitCode === null &&
       this.pacatProc.stdin.writable &&
-      !forceFlush &&
-      (this.isSpeaking || Date.now() < this.playbackDrainUntilMs)
+      !this.pacatProc.stdin.destroyed &&
+      !forceFlush
     ) {
       return;
     }
@@ -250,6 +264,119 @@ export class GeminiVindemiatrixCallBridge {
     this.pacatProc = proc;
   }
 
+  private startPacerTimer(): void {
+    if (this.pacerTimer) return;
+    this.pacerTimer = setInterval(() => {
+      this.tickPacer();
+    }, 20);
+  }
+
+  private stopPacerTimer(): void {
+    if (this.pacerTimer) {
+      clearInterval(this.pacerTimer);
+      this.pacerTimer = null;
+    }
+    this.isPacing = false;
+  }
+
+  private tickPacer(): void {
+    if (!this.isRunning) {
+      this.stopPacerTimer();
+      return;
+    }
+
+    this.ensurePacatPlayback();
+
+    // 20ms of 24kHz 16-bit mono PCM = 960 bytes
+    const FRAME_BYTES = 960;
+    const PRE_ROLL_BYTES = 2880; // 60ms
+
+    if (!this.isPacing) {
+      if (this.jitterBuffer.length >= PRE_ROLL_BYTES) {
+        this.isPacing = true;
+      } else {
+        return;
+      }
+    }
+
+    if (this.jitterBuffer.length >= FRAME_BYTES) {
+      const frame = this.jitterBuffer.subarray(0, FRAME_BYTES);
+      this.jitterBuffer = this.jitterBuffer.subarray(FRAME_BYTES);
+
+      try {
+        if (this.pacatProc?.stdin.writable && !this.pacatProc.stdin.destroyed) {
+          this.pacatProc.stdin.write(frame);
+        }
+      } catch {}
+
+      this.pcmBytesSentToMic += FRAME_BYTES;
+      this.isSpeaking = true;
+      this.playbackDrainUntilMs = Date.now() + 60;
+
+      if (this.pcmBytesSentToMic >= MIN_OPENING_SCRIPT_PCM_BYTES && !this.scriptCompleted) {
+        this.scriptCompleted = true;
+      }
+    } else {
+      if (this.turnCompleteReceived) {
+        if (this.jitterBuffer.length > 0) {
+          const rem = Buffer.alloc(FRAME_BYTES);
+          this.jitterBuffer.copy(rem, 0);
+          this.jitterBuffer = Buffer.alloc(0);
+          try {
+            if (this.pacatProc?.stdin.writable && !this.pacatProc.stdin.destroyed) {
+              this.pacatProc.stdin.write(rem);
+            }
+          } catch {}
+          this.pcmBytesSentToMic += FRAME_BYTES;
+        }
+        this.stopPacerTimer();
+        this.isSpeaking = false;
+        this.turnCompleteReceived = false;
+      } else {
+        // Jitter buffer underrun: turn is not finished, but buffer is temporarily dry
+        this.dspUnderrunCount++;
+        this.isPacing = false; // Pause pacing until buffer re-accumulates 60ms
+      }
+    }
+
+    const now = Date.now();
+    if (now - this.lastTelemetryFlushMs > 400 || this.scriptCompleted) {
+      this.lastTelemetryFlushMs = now;
+      writeSarahState({
+        voiceProfile: VOICE_PROFILE,
+        sarahVoiceStreamActive: true,
+        voiceSessionState: this.isSpeaking ? 'ACTIVE_SPEAKING' : 'ACTIVE_LISTENING',
+        pcmBytesSentToMic: this.pcmBytesSentToMic,
+        scriptCompleted: this.scriptCompleted,
+      });
+    }
+  }
+
+  private writePcmToSarahMic(pcm: Buffer): void {
+    if (!pcm || pcm.length === 0 || !this.isRunning) return;
+    this.jitterBuffer = Buffer.concat([this.jitterBuffer, pcm]);
+    this.ensurePacatPlayback();
+
+    // 60ms continuous jitter buffer (2880 bytes)
+    if (this.jitterBuffer.length >= 2880 && !this.isPacing) {
+      this.isPacing = true;
+      this.startPacerTimer();
+    }
+  }
+
+  private flushPlaybackBuffer(): void {
+    this.jitterBuffer = Buffer.alloc(0);
+    this.stopPacerTimer();
+    this.isSpeaking = false;
+    this.turnCompleteReceived = false;
+    this.playbackDrainUntilMs = 0;
+    try {
+      this.pacatProc?.kill('SIGKILL');
+    } catch {}
+    this.pacatProc = null;
+    this.ensurePacatPlayback();
+  }
+
   private ensureParecCapture(): void {
     if (this.parecProc && this.parecProc.exitCode === null && !this.parecProc.killed) return;
     // NOTE: Ubuntu PulseAudio 17 parec does NOT accept --fragsize; use --latency-msec=20 only!
@@ -273,6 +400,29 @@ export class GeminiVindemiatrixCallBridge {
     proc.stdout.on('data', (pcmChunk: Buffer) => {
       if (!this.isRunning || this.ws?.readyState !== WebSocket.OPEN) return;
 
+      // Compute RMS dBFS of incoming 16kHz caller audio
+      let sumSq = 0;
+      const numSamples = Math.floor(pcmChunk.length / 2);
+      for (let i = 0; i < numSamples; i++) {
+        const val = pcmChunk.readInt16LE(i * 2) / 32768.0;
+        sumSq += val * val;
+      }
+      const rms = Math.sqrt(sumSq / Math.max(1, numSamples));
+      const rmsDb = rms <= 1e-5 ? -100 : 20 * Math.log10(rms);
+      this.latestCallerRmsDb = rmsDb;
+
+      const now = Date.now();
+      if (rmsDb > -32.0) {
+        if (this.callerSpeechActiveSinceMs === 0) {
+          this.callerSpeechActiveSinceMs = now;
+        }
+      } else {
+        if (this.callerSpeechActiveSinceMs > 0 && now - this.lastSpeechSampleMs > 150) {
+          this.callerSpeechActiveSinceMs = 0;
+        }
+      }
+      this.lastSpeechSampleMs = now;
+
       // 6-SECOND INITIAL BARGE-IN GUARD: Gate line static / connection clicks to silence while Sarah delivers her opening greeting
       const inOpeningImmunityWindow =
         Date.now() - this.callStartedAtMs < INITIAL_BARGE_IN_GUARD_MS && !this.openingTurnFinished;
@@ -293,60 +443,6 @@ export class GeminiVindemiatrixCallBridge {
     });
 
     this.parecProc = proc;
-  }
-
-  private writePcmToSarahMic(pcm: Buffer): void {
-    if (!pcm || pcm.length === 0 || !this.isRunning) return;
-    if (
-      !this.pacatProc ||
-      this.pacatProc.exitCode !== null ||
-      !this.pacatProc.stdin.writable ||
-      this.pacatProc.stdin.destroyed
-    ) {
-      this.spawnPacatPlayback(true);
-    }
-    try {
-      if (this.pacatProc?.stdin.writable && !this.pacatProc.stdin.destroyed) {
-        this.pacatProc.stdin.write(pcm);
-      }
-    } catch {}
-
-    // 24kHz 16-bit mono = 48,000 bytes/sec
-    const chunkDurationMs = Math.ceil((pcm.length / 48000) * 1000);
-    const now = Date.now();
-    this.playbackDrainUntilMs = Math.max(now, this.playbackDrainUntilMs) + chunkDurationMs;
-    this.isSpeaking = true;
-    this.pcmBytesSentToMic += pcm.length;
-
-    if (this.pcmBytesSentToMic >= MIN_OPENING_SCRIPT_PCM_BYTES && !this.scriptCompleted) {
-      this.scriptCompleted = true;
-    }
-
-    if (this.drainTimer) clearTimeout(this.drainTimer);
-    const waitMs = Math.max(200, this.playbackDrainUntilMs - now + 220);
-    this.drainTimer = setTimeout(() => {
-      if (Date.now() >= this.playbackDrainUntilMs) {
-        this.isSpeaking = false;
-        if (this.isRunning) {
-          writeSarahState({
-            voiceSessionState: 'ACTIVE_LISTENING',
-            pcmBytesSentToMic: this.pcmBytesSentToMic,
-            scriptCompleted: this.scriptCompleted,
-          });
-        }
-      }
-    }, waitMs);
-
-    if (now - this.lastTelemetryFlushMs > 400 || this.scriptCompleted) {
-      this.lastTelemetryFlushMs = now;
-      writeSarahState({
-        voiceProfile: VOICE_PROFILE,
-        sarahVoiceStreamActive: true,
-        voiceSessionState: 'ACTIVE_SPEAKING',
-        pcmBytesSentToMic: this.pcmBytesSentToMic,
-        scriptCompleted: this.scriptCompleted,
-      });
-    }
   }
 
   private async waitForPlaybackDrain(maxWaitMs = 5000): Promise<void> {
@@ -457,6 +553,13 @@ export class GeminiVindemiatrixCallBridge {
             },
           },
         },
+        realtimeInputConfig: {
+          automaticActivityDetection: {
+            startOfSpeechSensitivity: 'START_SENSITIVITY_LOW',
+            endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
+            silenceDurationMs: 900,
+          },
+        },
         systemInstruction: {
           parts: [{ text: systemInstruction }],
         },
@@ -481,6 +584,10 @@ export class GeminiVindemiatrixCallBridge {
           this.reconnectAttempts = 0;
 
           if (!isReconnect && this.pcmBytesSentToMic === 0) {
+            const initialGreetingInstruction = isArizonaBusinessHoursNow()
+              ? 'The caller just connected to (480) 331-9455. Deliver your complete, warm, unhurried Sarah reception greeting for I Will Global Insurance and Financial Services right now, ask for their name and how you can assist them today, offer to set up a telephone appointment, and stay attentively on the line—never hang up before asking to set up a telephone appointment and saying "Have a nice day, goodbye!" after they respond.'
+              : 'The caller just connected to (480) 331-9455. Our advisors are currently offline for the evening. Deliver your warm, unhurried after-hours greeting letting them know our advisors are offline for the evening, and immediately ask to set up a telephone appointment during our regular business hours (Monday through Friday from 8 AM to 5 PM Arizona time, offering two specific slots such as 10:00 AM or 2:00 PM). Ask for their full name and callback number, stay attentively on the line to book their telephone appointment, and NEVER hang up before asking to set up the telephone appointment, confirming next steps, and saying "Have a nice day, goodbye!" after they respond.';
+
             ws.send(
               JSON.stringify({
                 clientContent: {
@@ -489,7 +596,7 @@ export class GeminiVindemiatrixCallBridge {
                       role: 'user',
                       parts: [
                         {
-                          text: 'The caller just connected to (480) 331-9455. Deliver your complete, warm, unhurried Sarah reception greeting for I Will Global Insurance and Financial Services right now, ask for their name and how you can assist them today, and stay attentively on the line.',
+                          text: initialGreetingInstruction,
                         },
                       ],
                     },
@@ -527,9 +634,14 @@ export class GeminiVindemiatrixCallBridge {
           if (elapsedMs < INITIAL_BARGE_IN_GUARD_MS || !this.scriptCompleted) {
             return;
           }
-          if (!this.isSpeaking) {
-            this.spawnPacatPlayback(true);
+          const callerSpeakingDuration =
+            this.callerSpeechActiveSinceMs > 0 ? Date.now() - this.callerSpeechActiveSinceMs : 0;
+          if (callerSpeakingDuration < 280 || this.latestCallerRmsDb <= -32.0) {
+            // Echo, line click, or micro-interruption: ignore! Sarah continues speaking!
+            return;
           }
+          // Valid human caller barge-in:
+          this.flushPlaybackBuffer();
           return;
         }
 
@@ -544,6 +656,11 @@ export class GeminiVindemiatrixCallBridge {
 
         if (msg?.serverContent?.turnComplete) {
           this.openingTurnFinished = true;
+          this.turnCompleteReceived = true;
+          if (!this.isPacing && this.jitterBuffer.length > 0) {
+            this.isPacing = true;
+            this.startPacerTimer();
+          }
           if (this.pcmBytesSentToMic >= MIN_OPENING_SCRIPT_PCM_BYTES) {
             this.scriptCompleted = true;
             writeSarahState({
@@ -606,7 +723,7 @@ export class GeminiVindemiatrixCallBridge {
       if (this.isRunning) enforceChromiumPulseBinding(true);
     }, 1200);
 
-    this.spawnPacatPlayback(true);
+    this.ensurePacatPlayback(true);
     writeSarahState({
       voiceProfile: VOICE_PROFILE,
       sarahVoiceStreamActive: true,
@@ -615,25 +732,10 @@ export class GeminiVindemiatrixCallBridge {
       scriptCompleted: false,
     });
 
-    if (!isArizonaBusinessHoursNow()) {
-      console.log(
-        `[Sarah Bridge] After-hours call in Arizona — playing complete ${VOICE_PROFILE} closed greeting over sarah_virtual_mic...`
-      );
-      void this.playNeuralTtsToSarahMic(AFTER_HOURS_CLOSED_GREETING).then(async () => {
-        this.scriptCompleted = true;
-        writeSarahState({
-          scriptCompleted: true,
-          pcmBytesSentToMic: Math.max(this.pcmBytesSentToMic, MIN_OPENING_SCRIPT_PCM_BYTES),
-        });
-        await this.waitForPlaybackDrain(5000);
-        setTimeout(() => {
-          if (this.isRunning) {
-            this.onEndCallRequest?.();
-          }
-        }, 900);
-      });
-      return;
-    }
+    const isBiz = isArizonaBusinessHoursNow();
+    console.log(
+      `[Sarah Bridge] Incoming call starting on line (480) 331-9455 (${isBiz ? 'Business Hours Mon–Sat 9AM–7PM MST' : 'After-Hours Appointment Booking'}). Connecting Gemini Live 24kHz Vindemiatrix session...`
+    );
 
     this.connectGeminiLiveSession(systemInstruction, false);
 
@@ -645,7 +747,10 @@ export class GeminiVindemiatrixCallBridge {
         console.warn(
           `[Gemini Live ${VOICE_PROFILE}] First audio byte >3.2s — injecting immediate zero-dead-air neural greeting while keeping live session active!`
         );
-        void this.playNeuralTtsToSarahMic(BUSINESS_HOURS_OPENING_GREETING);
+        const greeting = isArizonaBusinessHoursNow()
+          ? BUSINESS_HOURS_OPENING_GREETING
+          : AFTER_HOURS_CLOSED_GREETING;
+        void this.playNeuralTtsToSarahMic(greeting);
       }
     }, 3200);
   }
@@ -653,8 +758,10 @@ export class GeminiVindemiatrixCallBridge {
   public stopCallBridge(): void {
     if (!this.isRunning) return;
     this.isRunning = false;
+    this.stopPacerTimer();
+    this.jitterBuffer = Buffer.alloc(0);
     console.log(
-      `[Gemini Live ${VOICE_PROFILE}] Call ended (pcmBytesSentToMic=${this.pcmBytesSentToMic}, scriptCompleted=${this.scriptCompleted}). Draining & closing audio streams.`
+      `[Gemini Live ${VOICE_PROFILE}] Call ended (pcmBytesSentToMic=${this.pcmBytesSentToMic}, scriptCompleted=${this.scriptCompleted}, underruns=${this.dspUnderrunCount}). Draining & closing audio streams.`
     );
 
     if (this.keepAliveTimer) {
@@ -710,3 +817,5 @@ export class GeminiVindemiatrixCallBridge {
     });
   }
 }
+
+export { PulseAudioBridge, type PulseAudioBridgeOptions } from './PulseAudioBridge.ts';

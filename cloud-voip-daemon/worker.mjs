@@ -34,8 +34,8 @@ const API_BASES = Array.from(new Set([LOCAL_API_BASE, PUBLIC_API_BASE]));
 const BRIDGE_TOKEN = process.env.GV_BRIDGE_TOKEN || 'iwg-sarah-cloud-bridge-v10-9455';
 const REGION = process.env.GOOGLE_CLOUD_REGION || 'us-west1';
 const INSTANCE_ID = `gcloud-${REGION}-${randomUUID().slice(0, 8)}`;
-const EXTENSION_BUILD = '2026-11-16-v17';
-const MAX_IDLE_SESSION_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const EXTENSION_BUILD = '2026-11-28-v18';
+const MAX_IDLE_SESSION_AGE_MS = 4 * 60 * 60 * 1000; // Proactive 4h idle memory recycle (zero OOM memory leaks)
 const TMP_DIR = process.platform === 'win32' ? os.tmpdir() : '/tmp';
 const CALL_STATE_FILE = path.join(TMP_DIR, 'sarah-call-state.json');
 const MISSED_CALL_DEBUG_PNG = path.join(TMP_DIR, 'missed-call-debug.png');
@@ -330,6 +330,7 @@ async function launchResilientBrowser(execPath) {
     '--disable-background-timer-throttling',
     '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding',
+    '--renderer-process-limit=2',
     '--disable-setuid-sandbox',
     '--disable-dev-shm-usage',
     '--disable-gpu',
@@ -616,7 +617,12 @@ async function runBrowserSession(cookies, syncedUserAgent = null, opts = {}) {
 
   try {
     const context = browser.defaultBrowserContext();
-    await context.overridePermissions('https://voice.google.com', ['microphone', 'notifications']);
+    await context.overridePermissions('https://voice.google.com', [
+      'microphone',
+      'notifications',
+      'clipboard-read',
+      'clipboard-write',
+    ]);
 
     const pages = await browser.pages();
     const page = pages[0] || (await browser.newPage());
@@ -625,8 +631,9 @@ async function runBrowserSession(cookies, syncedUserAgent = null, opts = {}) {
     const client = await page.createCDPSession();
     await client.send('Browser.grantPermissions', {
       origin: 'https://voice.google.com',
-      permissions: ['audioCapture', 'notifications'],
+      permissions: ['audioCapture', 'notifications', 'wakeLockScreen'],
     });
+    await client.send('Page.setWebLifecycleState', { state: 'active' }).catch(() => {});
 
     // Check if persistent VM Chrome profile ALREADY has all 7 core Google auth cookies + voice.google.com
     const nativeVmAuthMarker = path.join(CHROME_PROFILE_DIR, '.native-vm-auth');
@@ -1088,12 +1095,14 @@ async function runBrowserSession(cookies, syncedUserAgent = null, opts = {}) {
         } catch { }
       }
 
-      // Proactive 6h idle memory hygiene when no call is active
-      if (Date.now() - sessionStartedAt > MAX_IDLE_SESSION_AGE_MS) {
+      // Proactive 4h idle memory hygiene & low-memory guard when no call is active
+      const isOverSessionAge = Date.now() - sessionStartedAt > MAX_IDLE_SESSION_AGE_MS;
+      const isLowMemory = os.freemem() < 250 * 1024 * 1024;
+      if (isOverSessionAge || isLowMemory) {
         const stateSnap = await page.evaluate(() => window.__IWG_GV_GET_STATE__?.() || null).catch(() => null);
         if (!stateSnap?.callActive && !stateSnap?.isSpeaking) {
-          console.log(`[Sarah Cloud Daemon ${INSTANCE_ID}] Performing scheduled 6h idle Chromium memory recycle...`);
-          return { reason: 'idle_recycle' };
+          console.log(`[Sarah Cloud Daemon ${INSTANCE_ID}] Performing scheduled Chromium memory recycle (reason: ${isLowMemory ? 'low_memory' : 'scheduled_4h'})...`);
+          return { reason: isLowMemory ? 'low_memory_recycle' : 'idle_recycle' };
         }
       }
 

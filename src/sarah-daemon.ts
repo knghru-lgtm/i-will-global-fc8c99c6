@@ -42,10 +42,10 @@ VOICE & CADENCE RULES (Vindemiatrix):
 - Never sound robotic, rushed, clipped, or abrupt. Let sentences land naturally before pausing to listen.
 
 MANDATORY RECEPTION FLOW & CALL-COMPLETION LAW:
-1. Warm Opening Greeting: Greet every caller warmly ("Thank you for calling I Will Global Insurance and Financial Services, this is Sarah speaking. Whom do I have the pleasure of speaking with, and how may I help you today?").
-2. Gather Caller Details: Patiently gather the caller's full name, callback phone number if needed, state, and exact reason for calling (Medicare Advantage/Supplement review, Life Insurance/IUL, Annuities/Retirement, Dental/Vision, Hospital Indemnity, or speaking/scheduling with King Amen-Ra or Aneesha Sullivan).
-3. Confirm Next Steps: Clearly confirm their appointment details, callback confirmation, or warm transfer steps, and ask if there is anything else you can help them with today.
-4. NEVER TERMINATE OR STOP PREMATURELY: You must NEVER hang up, end the conversation early, or go silent before completing your greeting, gathering the caller's name and reason for calling, confirming next steps, and hearing the caller say goodbye.`;
+1. Warm Opening Greeting: Greet every caller warmly ("Thank you for calling I Will Global Insurance and Financial Services, this is Sarah speaking. Whom do I have the pleasure of speaking with, and how may I help you today?"). If calling after hours, let them know our advisors are currently offline for the evening and immediately offer to set up a telephone appointment during regular business hours.
+2. Gather Caller Details & Ask to Set Up a Telephone Appointment: Patiently gather the caller's full name, callback phone number, state, and exact reason for calling (Medicare Advantage/Supplement review, Life Insurance/IUL, Annuities/Retirement, Dental/Vision, Hospital Indemnity, or speaking/scheduling with King Amen-Ra or Aneesha Sullivan). ALWAYS ask to set up a dedicated telephone appointment and offer two specific upcoming business-hour time slots.
+3. Confirm Next Steps & Polite Closing: Clearly confirm their telephone appointment details or warm transfer steps, ask if there is anything else you can help them with today, and ONLY after they confirm or say goodbye, warmly say "Have a nice day, goodbye!".
+4. NEVER TERMINATE OR HANG UP PREMATURELY: You must NEVER hang up, end the conversation early, or go silent before asking to set up a telephone appointment, confirming next steps, hearing the caller say goodbye, and saying "Have a nice day, goodbye!".`;
 
 function resolvePuppeteer() {
   const requireFromDaemon = createRequire(path.join(REPO_ROOT, 'cloud-voip-daemon', 'package.json'));
@@ -160,10 +160,21 @@ export async function launchSarahExclusiveBrowser(): Promise<{
   await context.overridePermissions('https://voice.google.com', [
     'microphone',
     'notifications',
+    'clipboard-read',
+    'clipboard-write',
   ]);
 
   const existingPages = await browser.pages();
   const primaryPage = existingPages.length > 0 ? existingPages[0] : await browser.newPage();
+
+  try {
+    const cdp = await primaryPage.target().createCDPSession();
+    await cdp.send('Browser.grantPermissions', {
+      origin: 'https://voice.google.com',
+      permissions: ['audioCapture', 'notifications', 'wakeLockScreen'],
+    });
+    await cdp.send('Page.setWebLifecycleState', { state: 'active' });
+  } catch {}
 
   await lockBrowserToSarahOnly(browser, primaryPage);
   setInterval(() => enforceExclusiveSarahCallOwnership().catch(() => {}), 10000);
@@ -305,7 +316,7 @@ export async function launchSarahExclusiveBrowser(): Promise<{
       enforceChromiumPulseBinding();
       vindemiatrixBridge.startCallBridge(SARAH_SYSTEM_PROMPT);
       const bStatus = vindemiatrixBridge.getBridgeStatus();
-      const shouldLockHangup = Boolean(bStatus.isRunning && (!bStatus.scriptCompleted || bStatus.isSpeaking));
+      const shouldLockHangup = Boolean(bStatus.isRunning);
       primaryPage
         .evaluate((locked: boolean) => {
           (window as any).__SARAH_STREAM_LOCK_UNTIL_COMPLETE__ = locked;
