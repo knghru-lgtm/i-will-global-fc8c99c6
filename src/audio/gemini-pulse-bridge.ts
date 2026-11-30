@@ -5,10 +5,19 @@ import { fileURLToPath } from 'url';
 import { promisify } from 'util';
 import WebSocket from 'ws';
 import { writeSarahState } from '../watchdog/sarah-watchdog.ts';
+import {
+  assertGuardedSetupPayload,
+  assertStartupVoiceProfiles,
+  buildGuardedSpeechConfig,
+  getVocalStyleDirective,
+  isCustomVoiceNotAllowlistedClose,
+  SARAH_LOCKED_VOICE,
+} from './VoiceProfileGuard.ts';
 
 const execAsync = promisify(exec);
 
-export const VOICE_PROFILE = 'Vindemiatrix' as const;
+export const VOICE_PROFILE = SARAH_LOCKED_VOICE;
+assertStartupVoiceProfiles();
 export const CALLER_SINK = 'gv_speaker'; // Chromium outputs caller voice here (16kHz)
 export const SARAH_OUT_SINK = 'gv_mic_sink'; // Gemini writes Vindemiatrix voice here (24kHz)
 export const SARAH_VIRTUAL_MIC = 'sarah_virtual_mic'; // Chromium reads mic input from here
@@ -194,6 +203,7 @@ export class GeminiVindemiatrixCallBridge {
   private scriptCompleted = false;
   private openingTurnFinished = false;
   private sessionResumptionHandle: string | null = null;
+  private forcePrebuiltFallback = false;
   private reconnectAttempts = 0;
   private lastTelemetryFlushMs = 0;
   private onEndCallRequest?: () => void;
@@ -537,21 +547,20 @@ export class GeminiVindemiatrixCallBridge {
     }, 15000);
 
     ws.on('open', () => {
+      const speechRes = buildGuardedSpeechConfig('sarah', {
+        forcePrebuiltFallback: this.forcePrebuiltFallback,
+      });
       console.log(
-        `[Gemini Live ${VOICE_PROFILE}] ${isReconnect ? 'Resumed' : 'Connected'} (${liveModel}). Streaming 24kHz ${VOICE_PROFILE} audio...`
+        `[Gemini Live ${VOICE_PROFILE}] ${isReconnect ? 'Resumed' : 'Connected'} (${liveModel}). Streaming 24kHz ${speechRes.usingCustomVoice ? 'Custom Replicated Voice' : speechRes.lockedFallbackVoice} audio...`
       );
+
+      const styledSystemInstruction = `${systemInstruction}\n\n${getVocalStyleDirective('sarah')}`;
 
       const setupPayload: Record<string, any> = {
         model: liveModel,
         generationConfig: {
           responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName: VOICE_PROFILE,
-              },
-            },
-          },
+          speechConfig: speechRes.speechConfig,
         },
         realtimeInputConfig: {
           automaticActivityDetection: {
@@ -561,13 +570,15 @@ export class GeminiVindemiatrixCallBridge {
           },
         },
         systemInstruction: {
-          parts: [{ text: systemInstruction }],
+          parts: [{ text: styledSystemInstruction }],
         },
         sessionResumption: this.sessionResumptionHandle
           ? { handle: this.sessionResumptionHandle }
           : {},
       };
 
+      // Hard zero-Puck WebSocket assertion before sending setup frame
+      assertGuardedSetupPayload(setupPayload, 'sarah');
       ws.send(JSON.stringify({ setup: setupPayload }));
     });
 
@@ -679,6 +690,16 @@ export class GeminiVindemiatrixCallBridge {
       console.warn(
         `[Gemini Live ${VOICE_PROFILE}] WebSocket closed mid-call (code=${code}, reason=${reason.slice(0, 100)}, pcmBytes=${this.pcmBytesSentToMic})`
       );
+
+      // Custom voice 1007 not allowlisted -> fall back ONLY to Vindemiatrix (NEVER Puck)
+      if (!this.forcePrebuiltFallback && isCustomVoiceNotAllowlistedClose(code, reason)) {
+        console.warn(
+          `[Gemini Live ${VOICE_PROFILE}] Custom replicatedVoiceConfig not allowlisted (${code}) — falling back strictly to ${VOICE_PROFILE}.`
+        );
+        this.forcePrebuiltFallback = true;
+        this.connectGeminiLiveSession(systemInstruction, true);
+        return;
+      }
 
       if (
         !receivedLiveAudioThisSocket &&

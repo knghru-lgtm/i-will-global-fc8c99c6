@@ -10041,7 +10041,7 @@ var init_ericaVoiceService = __esm({
     init_db();
     init_googleWorkspace();
     init_sarahVoiceService();
-    ERICA_VOICE_NAME = process.env.ERICA_VOICE_NAME || process.env.ASSISTANT_VOICE_NAME || "Lumi";
+    ERICA_VOICE_NAME = "Despina";
     ERICA_TOOLS = [
       {
         functionDeclarations: [

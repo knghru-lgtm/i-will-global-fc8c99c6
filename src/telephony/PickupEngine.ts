@@ -15,7 +15,7 @@ export interface TelephonyProfileConfig {
   name: 'sarah' | 'erica';
   phoneNumber: string;
   e164: string;
-  voiceProfile: 'Vindemiatrix' | 'Aoede' | 'Lumi';
+  voiceProfile: 'Vindemiatrix' | 'Despina';
   displayNum: string; // e.g. ':101' or ':102'
   userDataDir: string;
   callerSink: string;
@@ -37,7 +37,7 @@ export const TELEPHONY_PROFILES: Record<'sarah' | 'erica', TelephonyProfileConfi
     name: 'erica',
     phoneNumber: '(602) 456-9681',
     e164: '+16024569681',
-    voiceProfile: (process.env.ERICA_VOICE_NAME as any) || (process.env.ASSISTANT_VOICE_NAME as any) || 'Lumi',
+    voiceProfile: 'Despina',
     displayNum: process.env.ERICA_DISPLAY || ':102',
     userDataDir: process.env.ERICA_USER_DATA_DIR || '/var/lib/erica-gv-profile',
     callerSink: 'erica_speaker',

@@ -17,8 +17,7 @@ import {
 } from './googleWorkspace.ts';
 import { parseNaturalAppointmentDatetime } from './sarahVoiceService.ts';
 
-export const ERICA_VOICE_NAME =
-  process.env.ERICA_VOICE_NAME || process.env.ASSISTANT_VOICE_NAME || 'Lumi'; // Google TTS Lumi neural voice (with Aoede/Vindemiatrix fallback)
+export const ERICA_VOICE_NAME = 'Despina' as const; // Hard-locked to Gemini Despina feminine executive voice (Zero-Puck)
 
 export interface EricaSessionContext {
   mode: 'inbound' | 'outbound';
@@ -168,7 +167,7 @@ PRIMARY TIMEZONE: America/Phoenix (MST, UTC-7 year-round, No Daylight Saving Shi
 PRIMARY WORKSPACE OWNER: King Amen Ra (${KING_AMEN_RA_EMAIL}).
 
 CORE VOCAL PRESENCE & IDENTITY:
-- You are warm, poised, sharp, proactive, and effortlessly natural—never robotic, scripted, or rushed.
+- VOCAL STYLE LOCK (Despina): Speak in a smooth, poised, articulate feminine executive-assistant cadence for King Amen Ra—warmly professional, composed, and sharp, never robotic, scripted, or rushed.
 - You speak concisely (1 to 3 sentences per spoken turn) with natural turn-taking and sub-700ms response latency.
 - Gracefully handle mid-sentence interruptions without speaking over the caller.
 

@@ -33,12 +33,25 @@ describe('Erica Executive Personal Assistant (+1 602-456-9681) Suite', () => {
     resetEricaSandbox();
   });
 
-  it('Verifies Erica Core Identity, Telephony Line & Neural Voice', () => {
-    assert.strictEqual(ERICA_VOICE_NAME, 'Lumi');
+  it('Verifies Erica Core Identity, Telephony Line & Neural Voice (Despina, Zero-Puck)', async () => {
+    assert.strictEqual(ERICA_VOICE_NAME, 'Despina');
     assert.strictEqual(ERICA_LINE_DISPLAY, '(602) 456-9681');
     assert.strictEqual(ERICA_LINE_E164, '+16024569681');
     assert.strictEqual(PHOENIX_TIMEZONE, 'America/Phoenix');
     assert.strictEqual(KING_AMEN_RA_EMAIL, 'king@iwillglobal.com');
+
+    const { assertValidVoiceName, assertGuardedSetupPayload, buildGuardedSpeechConfig } = await import('../../src/audio/VoiceProfileGuard.ts');
+    assert.strictEqual(assertValidVoiceName('Vindemiatrix', 'sarah'), 'Vindemiatrix');
+    assert.strictEqual(assertValidVoiceName('Despina', 'erica'), 'Despina');
+    assert.throws(() => assertValidVoiceName('Puck', 'sarah'), /Banned voice/i);
+    assert.throws(() => assertValidVoiceName('Puck', 'erica'), /Banned voice/i);
+    assert.throws(() => assertValidVoiceName(undefined, 'sarah'), /Missing or undefined/i);
+    assert.throws(() => assertValidVoiceName('Charon', 'erica'), /Banned voice/i);
+    assert.throws(() => assertGuardedSetupPayload({ generationConfig: { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Puck' } } } } }, 'sarah'), /Banned voice/i);
+    const sarahCfg = buildGuardedSpeechConfig('sarah', { forcePrebuiltFallback: true });
+    const ericaCfg = buildGuardedSpeechConfig('erica', { forcePrebuiltFallback: true });
+    assert.strictEqual(sarahCfg.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Vindemiatrix');
+    assert.strictEqual(ericaCfg.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Despina');
   });
 
   it('Preloads Caller Context before pickup', async () => {

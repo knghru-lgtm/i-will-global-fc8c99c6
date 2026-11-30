@@ -9,12 +9,22 @@
  */
 import WebSocket from 'ws';
 import EventEmitter from 'node:events';
+import {
+  assertGuardedSetupPayload,
+  assertStartupVoiceProfiles,
+  assertValidVoiceName,
+  buildGuardedSpeechConfig,
+  ERICA_LOCKED_VOICE,
+  getVocalStyleDirective,
+  isCustomVoiceNotAllowlistedClose,
+  SARAH_LOCKED_VOICE,
+} from './VoiceProfileGuard.ts';
 
 export interface PrewarmedSession {
   id: string;
   ws: WebSocket;
   profileName: 'sarah' | 'erica';
-  voice: 'Vindemiatrix' | 'Aoede' | 'Lumi';
+  voice: 'Vindemiatrix' | 'Despina';
   createdAt: number;
   isReady: boolean;
   systemPrompt: string;
@@ -47,15 +57,16 @@ export class PrewarmedGeminiPool extends EventEmitter {
   }
 
   public async start(): Promise<void> {
+    assertStartupVoiceProfiles();
     if (!this.apiKey) {
       console.warn('[PrewarmedGeminiPool] No GEMINI_API_KEY set — Live pool disabled.');
       return;
     }
 
-    // Pre-warm Sarah (Vindemiatrix) & Erica (Lumi)
+    // Pre-warm Sarah (Vindemiatrix) & Erica (Despina)
     await Promise.allSettled([
-      this.warmSession('sarah', 'Vindemiatrix'),
-      this.warmSession('erica', 'Lumi'),
+      this.warmSession('sarah', SARAH_LOCKED_VOICE),
+      this.warmSession('erica', ERICA_LOCKED_VOICE),
     ]);
 
     // Background cycle: auto-refresh sessions before TTL
@@ -66,8 +77,13 @@ export class PrewarmedGeminiPool extends EventEmitter {
     }
   }
 
-  public async warmSession(profileName: 'sarah' | 'erica', voice: 'Vindemiatrix' | 'Aoede' | 'Lumi'): Promise<PrewarmedSession | null> {
-    const key = `${profileName}_${voice}`;
+  public async warmSession(
+    profileName: 'sarah' | 'erica',
+    voice: 'Vindemiatrix' | 'Despina',
+    forcePrebuiltFallback = false
+  ): Promise<PrewarmedSession | null> {
+    const validatedVoice = assertValidVoiceName(voice, profileName);
+    const key = `${profileName}_${validatedVoice}`;
     const existing = this.pool.get(key);
     if (existing && existing.isReady && existing.ws.readyState === WebSocket.OPEN && Date.now() - existing.createdAt < this.ttlMs) {
       return existing;
@@ -75,19 +91,19 @@ export class PrewarmedGeminiPool extends EventEmitter {
 
     try {
       const sessionId = `live-${profileName}-${Date.now()}`;
-      const url = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key=${this.apiKey}`;
+      const url = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${this.apiKey}`;
       const ws = new WebSocket(url);
 
       const session: PrewarmedSession = {
         id: sessionId,
         ws,
         profileName,
-        voice,
+        voice: validatedVoice,
         createdAt: Date.now(),
         isReady: false,
         systemPrompt: profileName === 'sarah'
-          ? 'You are Sarah, the warm, poised, fiduciary receptionist for I Will Global on (480) 331-9455.'
-          : 'You are Erica, Executive Personal Assistant to King Amen Ra on (602) 456-9681.',
+          ? `You are Sarah, the warm, poised, fiduciary receptionist for I Will Global on (480) 331-9455.\n${getVocalStyleDirective('sarah')}`
+          : `You are Erica, Executive Personal Assistant to King Amen Ra on (602) 456-9681.\n${getVocalStyleDirective('erica')}`,
       };
 
       await new Promise<void>((resolve, reject) => {
@@ -98,29 +114,22 @@ export class PrewarmedGeminiPool extends EventEmitter {
 
         ws.on('open', () => {
           clearTimeout(timeout);
-          // Send initial setup frame with selected voice & system prompt
-          const setupMessage = {
-            setup: {
-              model: `models/${this.model}`,
-              generationConfig: {
-                responseModalities: ['AUDIO'],
-                speechConfig: {
-                  voiceConfig: {
-                    prebuiltVoiceConfig: {
-                      voiceName: voice,
-                    },
-                  },
-                },
-              },
-              systemInstruction: {
-                parts: [{ text: session.systemPrompt }],
-              },
+          const speechRes = buildGuardedSpeechConfig(profileName, { forcePrebuiltFallback });
+          const setupPayload = {
+            model: `models/${this.model}`,
+            generationConfig: {
+              responseModalities: ['AUDIO'],
+              speechConfig: speechRes.speechConfig,
+            },
+            systemInstruction: {
+              parts: [{ text: session.systemPrompt }],
             },
           };
-          ws.send(JSON.stringify(setupMessage));
+          assertGuardedSetupPayload(setupPayload, profileName);
+          ws.send(JSON.stringify({ setup: setupPayload }));
           session.isReady = true;
           this.pool.set(key, session);
-          console.log(`[PrewarmedGeminiPool] ⚡ Pre-warmed socket ready for ${profileName} (${voice}) [id=${sessionId}]`);
+          console.log(`[PrewarmedGeminiPool] ⚡ Pre-warmed socket ready for ${profileName} (${validatedVoice}) [id=${sessionId}]`);
           resolve();
         });
 
@@ -130,10 +139,13 @@ export class PrewarmedGeminiPool extends EventEmitter {
           reject(err);
         });
 
-        ws.on('close', () => {
+        ws.on('close', (code, reasonBuf) => {
           session.isReady = false;
           if (this.pool.get(key)?.id === sessionId) {
             this.pool.delete(key);
+          }
+          if (!forcePrebuiltFallback && isCustomVoiceNotAllowlistedClose(code, reasonBuf?.toString('utf8') || '')) {
+            void this.warmSession(profileName, validatedVoice, true);
           }
         });
       });
@@ -148,8 +160,15 @@ export class PrewarmedGeminiPool extends EventEmitter {
   /**
    * Acquire a pre-warmed connection for instantaneous zero-lag call handoff
    */
-  public acquireSession(profileName: 'sarah' | 'erica', voice: 'Vindemiatrix' | 'Aoede' | 'Lumi' = 'Vindemiatrix'): PrewarmedSession | null {
-    const key = `${profileName}_${voice}`;
+  public acquireSession(
+    profileName: 'sarah' | 'erica',
+    voice?: 'Vindemiatrix' | 'Despina'
+  ): PrewarmedSession | null {
+    const validatedVoice = assertValidVoiceName(
+      voice || (profileName === 'sarah' ? SARAH_LOCKED_VOICE : ERICA_LOCKED_VOICE),
+      profileName
+    );
+    const key = `${profileName}_${validatedVoice}`;
     const session = this.pool.get(key);
 
     if (session && session.isReady && session.ws.readyState === WebSocket.OPEN) {
@@ -158,13 +177,13 @@ export class PrewarmedGeminiPool extends EventEmitter {
       console.log(`[PrewarmedGeminiPool] Handed off pre-warmed socket for active call on ${profileName}!`);
       // Immediately spin up a fresh background replacement
       setTimeout(() => {
-        this.warmSession(profileName, voice).catch(() => {});
+        this.warmSession(profileName, validatedVoice).catch(() => {});
       }, 500);
       return session;
     }
 
     // If no ready pre-warmed socket, trigger warm and return null (caller falls back to standard HTTP/WAV)
-    this.warmSession(profileName, voice).catch(() => {});
+    this.warmSession(profileName, validatedVoice).catch(() => {});
     return null;
   }
 
