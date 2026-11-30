@@ -3372,8 +3372,38 @@ var ANTI_HANGUP_DOM_GUARD_SCRIPT = `
   setInterval(scanDomForIncomingAnswer, 150);
 })();
 `;
-async function runInlineGoogleVoiceSettingsAuditOnPage(page) {
-  console.log("[Sarah Settings Auditor] Running 3-minute proactive Google Voice settings verification...");
+async function runInlineGoogleVoiceSettingsAuditOnPage(page, forceOpenSettingsDrawer = false) {
+  const inlineCheck = await page.evaluate(() => {
+    const actions = [];
+    const bodyText = String(document.body?.innerText || "");
+    const availChip = document.querySelector("gv-availability-chip");
+    const chipText = String(availChip?.textContent || "");
+    const receivingCalls = /receiving\s+calls/i.test(chipText) || /receiving\s+calls/i.test(bodyText);
+    const dndBannerVisible = /do\s+not\s+disturb\s+is\s+on/i.test(bodyText);
+    if (dndBannerVisible) {
+      const btns = Array.from(document.querySelectorAll('button, [role="button"]'));
+      for (const b of btns) {
+        if (/end\s+now/i.test(b.innerText || b.getAttribute("aria-label") || "")) {
+          b.click();
+          actions.push("healed_dnd_banner_inline");
+        }
+      }
+    }
+    if (receivingCalls) actions.push("verified_receiving_calls_inline");
+    return { receivingCalls, dndBannerVisible, actions };
+  });
+  if (inlineCheck.receivingCalls && !inlineCheck.dndBannerVisible && !forceOpenSettingsDrawer) {
+    writeSarahState({
+      gvWebDeviceEnabled: true,
+      gvDoNotDisturbOff: true,
+      lastSettingsAuditIso: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    console.log(
+      `[Sarah Settings Auditor] Inline check PASS (zero navigation): ${inlineCheck.actions.join(", ")}`
+    );
+    return { webOn: true, dndOff: true, actions: inlineCheck.actions };
+  }
+  console.log("[Sarah Settings Auditor] Opening Google Voice Settings drawer for deep verification...");
   await page.evaluate(() => {
     const gearBtn = document.querySelector(
       'button[gv-test-id="settings-ogb-button"], button[aria-label="Settings"]'
@@ -3516,6 +3546,7 @@ async function attachBulletproofCallPickup(page, context) {
   });
   let pickupLock = false;
   let pollBusy = false;
+  let consecutiveFrameErrors = 0;
   let activeCallStartedAtMs = 0;
   let baselineTopCallItem = null;
   let lastPeriodicSettingsAuditMs = 0;
@@ -3622,10 +3653,11 @@ async function attachBulletproofCallPickup(page, context) {
       const url = page.url();
       const isLoggedIn = url.includes("voice.google.com") && !url.includes("accounts.google.com") && !url.includes("/about");
       const nowMs = Date.now();
-      const shouldAuditSettings = (nowMs - lastPeriodicSettingsAuditMs >= 18e4 || fs2.existsSync(AUDIT_SETTINGS_FLAG)) && isLoggedIn && !pickupLock;
+      const manualAuditRequested = fs2.existsSync(AUDIT_SETTINGS_FLAG);
+      const shouldAuditSettings = (nowMs - lastPeriodicSettingsAuditMs >= 18e4 || manualAuditRequested) && isLoggedIn && !pickupLock;
       if (shouldAuditSettings) {
         lastPeriodicSettingsAuditMs = nowMs;
-        if (fs2.existsSync(AUDIT_SETTINGS_FLAG)) {
+        if (manualAuditRequested) {
           try {
             fs2.unlinkSync(AUDIT_SETTINGS_FLAG);
           } catch {
@@ -3633,7 +3665,7 @@ async function attachBulletproofCallPickup(page, context) {
         }
         const st = readSarahState();
         if (!st.activeCallInProgress) {
-          await runInlineGoogleVoiceSettingsAuditOnPage(page).catch(() => {
+          await runInlineGoogleVoiceSettingsAuditOnPage(page, manualAuditRequested).catch(() => {
           });
         } else {
           writeSarahState({ lastSettingsAuditIso: (/* @__PURE__ */ new Date()).toISOString() });
@@ -4054,6 +4086,7 @@ async function attachBulletproofCallPickup(page, context) {
             });
           }
         } else {
+          consecutiveFrameErrors = 0;
           writeSarahState({
             isLoggedIn,
             gvUrl: url,
@@ -4061,13 +4094,35 @@ async function attachBulletproofCallPickup(page, context) {
             geminiVoiceEngineReady: Boolean(resolveActiveGeminiKey()),
             activeCallInProgress: domCheck.activeCallInProgress,
             sarahVoiceStreamActive: domCheck.activeCallInProgress ? Boolean(prev.sarahVoiceStreamActive || domCheck.sarahVoiceStreamActive || true) : false,
-            voiceSessionState: domCheck.activeCallInProgress ? prev.voiceSessionState === "IDLE" ? "ACTIVE_SPEAKING" : prev.voiceSessionState : "IDLE"
+            voiceSessionState: domCheck.activeCallInProgress ? prev.voiceSessionState === "IDLE" ? "ACTIVE_SPEAKING" : prev.voiceSessionState : "IDLE",
+            lastFailureReason: prev.lastFailureReason && /detached Frame|Puppeteer poll error/i.test(prev.lastFailureReason) ? null : prev.lastFailureReason
           });
         }
       }
     } catch (err) {
       const msg = String(err?.message || err);
-      if (!/Execution context was destroyed|Target closed/i.test(msg)) {
+      const isDetachedOrDeadFrame = /detached Frame|Execution context was destroyed|Target closed|Session closed/i.test(msg);
+      if (isDetachedOrDeadFrame) {
+        consecutiveFrameErrors += 1;
+        console.error(`[Sarah Pickup] Detached/dead frame #${consecutiveFrameErrors}: ${msg}`);
+        if (consecutiveFrameErrors >= 3) {
+          console.error("[Sarah Pickup] Unrecoverable detached frame after 3 attempts \u2014 exiting so PM2 spawns fresh Chromium in 2s!");
+          process.exit(1);
+        }
+        try {
+          await page.goto("https://voice.google.com/u/0/calls", {
+            waitUntil: "domcontentloaded",
+            timeout: 25e3
+          });
+          await page.evaluate(ANTI_HANGUP_DOM_GUARD_SCRIPT).catch(() => {
+          });
+          consecutiveFrameErrors = 0;
+          console.log("[Sarah Pickup] Recovered detached frame via clean navigation to /u/0/calls.");
+        } catch (navErr) {
+          console.error(`[Sarah Pickup] Frame recovery navigation failed (${navErr?.message || navErr}) \u2014 exiting for instant PM2 respawn!`);
+          process.exit(1);
+        }
+      } else {
         writeSarahState({
           lastFailureReason: `Puppeteer poll error: ${msg}`
         });
@@ -4076,19 +4131,9 @@ async function attachBulletproofCallPickup(page, context) {
       pollBusy = false;
     }
   }, 350);
-  const settingsInterval = setInterval(async () => {
-    try {
-      if (page.isClosed()) return;
-      const state = readSarahState();
-      if (pollBusy || state.activeCallInProgress || pickupLock || !state.isLoggedIn) return;
-      await runInlineGoogleVoiceSettingsAuditOnPage(page);
-    } catch {
-    }
-  }, 18e4);
   page.once?.("close", () => {
     clearInterval(tabAndAudioOwnershipInterval);
     clearInterval(pickupInterval);
-    clearInterval(settingsInterval);
   });
 }
 var lastGeminiPatchAttemptMs = 0;
@@ -4180,6 +4225,7 @@ async function runWatchdogCycle() {
   const telemetry = readSarahState();
   const heartbeatAgeMs = Date.now() - new Date(telemetry.lastHeartbeatIso).getTime();
   let pm2DaemonOnline = false;
+  let pm2ServerOnline = true;
   let daemonBooting = false;
   try {
     const { stdout } = await execAsync2("pm2 jlist");
@@ -4187,10 +4233,19 @@ async function runWatchdogCycle() {
     const daemonProc = list.find(
       (p) => p.name === "cloud-voip-daemon" || p.name === "sarah-daemon"
     );
+    const serverProc = list.find((p) => p.name === "sarah-server");
     pm2DaemonOnline = daemonProc?.pm2_env?.status === "online";
+    pm2ServerOnline = serverProc ? serverProc?.pm2_env?.status === "online" : true;
     const uptimeMs = daemonProc?.pm2_env?.pm_uptime ? Date.now() - Number(daemonProc.pm2_env.pm_uptime) : 0;
     daemonBooting = Boolean(pm2DaemonOnline && uptimeMs >= 0 && uptimeMs < 45e3);
   } catch {
+  }
+  if (process.platform === "linux" && !pm2ServerOnline) {
+    await execAsync2(
+      "pm2 restart sarah-server --update-env 2>/dev/null || pm2 start /home/king/sarah-server/ecosystem.config.cjs --only sarah-server"
+    ).catch(() => {
+    });
+    logRepair("Auto-revived offline sarah-server API backend");
   }
   const pulseAudioSinkReady = await enforcePulseAudioVirtualBridgeBinding();
   if (!pulseAudioSinkReady && process.platform === "linux") {
@@ -4200,7 +4255,10 @@ async function runWatchdogCycle() {
     });
     logRepair("Reloaded PulseAudio 48kHz gv_speaker / gv_mic_sink / sarah_virtual_mic topology");
   }
-  if (process.platform === "linux" && !daemonBooting && Date.now() - lastDaemonRestartAttemptMs > 9e4 && (!pm2DaemonOnline || heartbeatAgeMs > 6e4)) {
+  const detachedFrameFault = /detached Frame|Target closed|Session closed/i.test(
+    String(telemetry.lastFailureReason || "")
+  );
+  if (process.platform === "linux" && !daemonBooting && Date.now() - lastDaemonRestartAttemptMs > 9e4 && (!pm2DaemonOnline || heartbeatAgeMs > 6e4 || detachedFrameFault)) {
     lastDaemonRestartAttemptMs = Date.now();
     await execAsync2(
       "rm -f /tmp/.X99-lock /home/king/.sarah-chrome-profile/Singleton* /root/.config/chromium/Singleton* 2>/dev/null || true"
@@ -4210,8 +4268,12 @@ async function runWatchdogCycle() {
       'pm2 restart sarah-daemon --update-env 2>/dev/null || pm2 start /home/king/sarah-server/src/sarah-daemon.ts --name sarah-daemon --interpreter npx --interpreter-args "tsx"'
     ).catch(() => {
     });
+    writeSarahState({
+      lastFailureReason: null,
+      lastPickupFailureAt: null
+    });
     logRepair(
-      `Cleared Chromium SingletonLocks and restarted sarah-daemon (stale: ${Math.round(heartbeatAgeMs / 1e3)}s)`
+      `Cleared Chromium SingletonLocks and restarted sarah-daemon (stale: ${Math.round(heartbeatAgeMs / 1e3)}s, detachedFrame=${detachedFrameFault})`
     );
   }
   const lastPickupFailed = Boolean(
