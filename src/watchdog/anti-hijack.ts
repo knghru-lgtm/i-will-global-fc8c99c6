@@ -131,6 +131,11 @@ export async function enforceExclusiveSarahCallOwnership(): Promise<AntiHijackAu
         continue;
       }
 
+      // Whitelist Erica's dedicated executive Chromium profile (+1 602-456-9681 on :102)
+      if (/erica-gv-profile|\.erica-chrome-profile/i.test(args)) {
+        continue;
+      }
+
       if (!args.includes('--type=') && !args.includes('crashpad')) {
         rootBrowserPids.push(pid);
       }

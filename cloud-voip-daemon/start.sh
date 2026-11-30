@@ -23,31 +23,36 @@ rm -f "/tmp/.X${DISP_NUM}-lock" "/tmp/.X11-unix/X${DISP_NUM}" "/tmp/sarah-browse
 rm -rf "$PROFILE_DIR"/Singleton* 2>/dev/null || true
 rm -rf "$PROFILE_DIR/Default/Service Worker" "$PROFILE_DIR/Default/Extensions/kcnhkahnjcbndmmehfkdnkjomaanaooo" "$REPO_DIR/google-voice-extension" 2>/dev/null || true
 
-# 2. Ultra-low-latency 20ms mono 48kHz PulseAudio virtual bridge bound strictly to virtual_speaker / virtual_mic
+# 2. Ultra-low-latency 20ms mono 48kHz PulseAudio virtual bridge isolated per line (Sarah vs Erica)
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export PULSE_LATENCY_MSEC=20
-export PULSE_SINK=virtual_speaker
-export PULSE_SOURCE=virtual_mic
-if command -v pulseaudio >/dev/null 2>&1; then
-  pulseaudio --check 2>/dev/null || pulseaudio -D --exit-idle-time=-1 --system=false --disallow-module-loading=false 2>/dev/null || true
-  if ! pactl list short sinks 2>/dev/null | grep -q "virtual_speaker"; then
-    pactl load-module module-null-sink sink_name=virtual_speaker rate=48000 channels=1 sink_properties=device.description="Gemini_Live_Virtual_Speaker" 2>/dev/null || true
+unset DBUS_SESSION_BUS_ADDRESS
+if [ "$GOOGLE_VOICE_NUMBER" = "+16024569681" ] || echo "$PROFILE_DIR" | grep -qi "erica"; then
+  export PULSE_SINK=erica_speaker
+  export PULSE_SOURCE=erica_virtual_mic
+  if command -v pulseaudio >/dev/null 2>&1; then
+    pulseaudio --check 2>/dev/null || pulseaudio --start --exit-idle-time=-1 >/dev/null 2>&1 || true
+    pactl list short sinks 2>/dev/null | grep -q "erica_speaker" || pactl load-module module-null-sink sink_name=erica_speaker rate=48000 channels=1 2>/dev/null || true
+    pactl list short sinks 2>/dev/null | grep -q "erica_mic_sink" || pactl load-module module-null-sink sink_name=erica_mic_sink rate=48000 channels=1 2>/dev/null || true
+    pactl list short sources 2>/dev/null | grep -q "erica_virtual_mic" || pactl load-module module-remap-source master=erica_mic_sink.monitor source_name=erica_virtual_mic rate=48000 channels=1 2>/dev/null || true
+    pactl set-sink-mute erica_speaker 0 2>/dev/null || true
+    pactl set-sink-mute erica_mic_sink 0 2>/dev/null || true
+    pactl set-source-mute erica_virtual_mic 0 2>/dev/null || true
   fi
-  if ! pactl list short sinks 2>/dev/null | grep -q "SarahCloudNullSink"; then
-    pactl load-module module-null-sink sink_name=SarahCloudNullSink rate=48000 channels=1 sink_properties=device.description="Sarah_48kHz_Studio_Speaker" 2>/dev/null || true
+else
+  export PULSE_SINK=gv_speaker
+  export PULSE_SOURCE=sarah_virtual_mic
+  if command -v pulseaudio >/dev/null 2>&1; then
+    pulseaudio --check 2>/dev/null || pulseaudio --start --exit-idle-time=-1 >/dev/null 2>&1 || true
+    pactl list short sinks 2>/dev/null | grep -q "gv_speaker" || pactl load-module module-null-sink sink_name=gv_speaker rate=48000 channels=1 2>/dev/null || true
+    pactl list short sinks 2>/dev/null | grep -q "gv_mic_sink" || pactl load-module module-null-sink sink_name=gv_mic_sink rate=48000 channels=1 2>/dev/null || true
+    pactl list short sources 2>/dev/null | grep -q "sarah_virtual_mic" || pactl load-module module-remap-source master=gv_mic_sink.monitor source_name=sarah_virtual_mic rate=48000 channels=1 2>/dev/null || true
+    pactl set-default-sink gv_speaker 2>/dev/null || true
+    pactl set-default-source sarah_virtual_mic 2>/dev/null || true
+    pactl set-sink-mute gv_speaker 0 2>/dev/null || true
+    pactl set-sink-mute gv_mic_sink 0 2>/dev/null || true
+    pactl set-source-mute sarah_virtual_mic 0 2>/dev/null || true
   fi
-  pactl set-default-sink virtual_speaker 2>/dev/null || true
-  pactl set-sink-mute virtual_speaker 0 2>/dev/null || true
-  pactl set-sink-mute SarahCloudNullSink 0 2>/dev/null || true
-  if ! pactl list short sources 2>/dev/null | grep -q "virtual_mic"; then
-    pactl load-module module-remap-source master=virtual_speaker.monitor source_name=virtual_mic source_properties=device.description="Gemini_Live_Virtual_Mic" 2>/dev/null || true
-  fi
-  if ! pactl list short sources 2>/dev/null | grep -q "SarahCloudVirtualMic"; then
-    pactl load-module module-remap-source master=SarahCloudNullSink.monitor source_name=SarahCloudVirtualMic source_properties=device.description="Sarah_48kHz_Studio_Microphone" 2>/dev/null || true
-  fi
-  pactl set-default-source virtual_mic 2>/dev/null || true
-  pactl set-source-mute virtual_mic 0 2>/dev/null || true
-  pactl set-source-mute SarahCloudVirtualMic 0 2>/dev/null || true
 fi
 
 # 3. Full 1280x960x24 Xvfb display on target display

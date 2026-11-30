@@ -2988,6 +2988,9 @@ async function enforceExclusiveSarahCallOwnership() {
         }
         continue;
       }
+      if (/erica-gv-profile|\.erica-chrome-profile/i.test(args)) {
+        continue;
+      }
       if (!args.includes("--type=") && !args.includes("crashpad")) {
         rootBrowserPids.push(pid);
       }

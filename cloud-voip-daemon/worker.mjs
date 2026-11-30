@@ -282,10 +282,11 @@ function normalizeCookiesForCdp(rawCookies) {
 }
 
 function resolveChromeBinary() {
+  const isErica =
+    process.env.GOOGLE_VOICE_NUMBER === '+16024569681' ||
+    /erica/i.test(String(CHROME_PROFILE_DIR || ''));
   const candidates = [
-    '/usr/local/bin/sarah-chrome',
-    process.env.PUPPETEER_EXECUTABLE_PATH,
-    process.env.CHROME_PATH,
+    ...(isErica ? [] : ['/usr/local/bin/sarah-chrome', process.env.PUPPETEER_EXECUTABLE_PATH, process.env.CHROME_PATH]),
     '/usr/bin/google-chrome',
     '/usr/bin/google-chrome-stable',
     '/usr/bin/chromium',
@@ -347,13 +348,15 @@ async function launchResilientBrowser(execPath) {
     '--mute-audio=false',
     '--no-first-run',
     '--no-default-browser-check',
+    '--hide-crash-restore-bubble',
+    '--disable-session-crashed-bubble',
     '--safebrowsing-disable-auto-update',
     '--disable-site-isolation-trials',
     '--js-flags=--max-old-space-size=384',
     '--disk-cache-size=33554432',
     '--media-cache-size=16777216',
     '--remote-debugging-address=127.0.0.1',
-    '--remote-debugging-port=9222',
+    `--remote-debugging-port=${process.env.GOOGLE_VOICE_NUMBER === '+16024569681' || /erica/i.test(String(CHROME_PROFILE_DIR || '')) ? 9223 : 9222}`,
     ...(usesSarahChromeWrapper ? [] : [`--user-data-dir=${CHROME_PROFILE_DIR}`]),
     '--alsa-output-device=pulse',
     '--disable-ipc-flooding-protection',
@@ -375,6 +378,10 @@ async function launchResilientBrowser(execPath) {
         executablePath: execPath,
         userDataDir: CHROME_PROFILE_DIR,
         headless: false,
+        env: {
+          ...process.env,
+          DBUS_SESSION_BUS_ADDRESS: 'disabled:',
+        },
         defaultViewport: { width: 1280, height: 960 },
         protocolTimeout: 60000,
         ignoreDefaultArgs: ignoredPuppeteerDefaults,
@@ -600,14 +607,18 @@ async function runBrowserSession(cookies, syncedUserAgent = null, opts = {}) {
 
   const browser = await launchResilientBrowser(execPath);
   activeBrowser = browser;
+  const isEricaInstance =
+    process.env.GOOGLE_VOICE_NUMBER === '+16024569681' ||
+    /erica/i.test(String(CHROME_PROFILE_DIR || ''));
+  const pidFileName = isEricaInstance ? 'erica-browser.pid' : 'sarah-browser.pid';
   const spawnedBrowserPid = browser.process()?.pid;
   if (spawnedBrowserPid) {
     try {
-      writeFileSync(path.join(TMP_DIR, 'sarah-browser.pid'), String(spawnedBrowserPid), 'utf8');
+      writeFileSync(path.join(TMP_DIR, pidFileName), String(spawnedBrowserPid), 'utf8');
       if (process.platform === 'linux') {
-        // Enforce Single-Browser-Instance Lock: kill any root Chrome/Chromium process whose PID !== spawnedBrowserPid
+        // Only reap duplicate browsers using THIS SAME profile directory (never kill the sibling Sarah/Erica browser!)
         execSync(
-          `ps -eo pid,ppid,args | awk '$1 != ${spawnedBrowserPid} && $2 != ${spawnedBrowserPid} && ($3 ~ /chrome|chromium/) && $0 !~ /--type=|crashpad/ { print $1 }' | xargs -r kill -9 2>/dev/null || true`
+          `ps -eo pid,ppid,args | awk -v prof="${CHROME_PROFILE_DIR}" '$1 != ${spawnedBrowserPid} && $2 != ${spawnedBrowserPid} && index($0, prof) > 0 && ($3 ~ /chrome|chromium/) && $0 !~ /--type=|crashpad/ { print $1 }' | xargs -r kill -9 2>/dev/null || true`
         );
       }
     } catch { }

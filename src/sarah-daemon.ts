@@ -109,7 +109,7 @@ export async function launchSarahExclusiveBrowser(): Promise<{
     env: {
       ...process.env,
       DISPLAY: process.env.DISPLAY || ':99',
-      DBUS_SESSION_BUS_ADDRESS: '/dev/null',
+      DBUS_SESSION_BUS_ADDRESS: 'disabled:',
       XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${uid}`,
       PULSE_SINK: CALLER_SINK,
       PULSE_SOURCE: SARAH_VIRTUAL_MIC,
