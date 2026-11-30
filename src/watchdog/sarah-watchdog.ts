@@ -1016,7 +1016,7 @@ export async function attachBulletproofCallPickup(
 
       const currentState = readSarahState();
 
-      if (domCheck.hasIncomingCall && domCheck.isSyntheticTest) {
+      if (syntheticInjectedAtMs > 0 || (domCheck.hasIncomingCall && domCheck.isSyntheticTest)) {
         if (domCheck.answerCoords) {
           const stillSynthetic = await page
             .evaluate(() => Boolean(document.getElementById('sarah-synthetic-answer-btn')))
