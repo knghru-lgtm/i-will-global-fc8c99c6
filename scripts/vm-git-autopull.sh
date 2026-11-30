@@ -48,7 +48,22 @@ if [ "${1:-}" = "--once" ]; then
   exit 0
 fi
 
+ensure_pm2_services_alive() {
+  if ! command -v pm2 >/dev/null 2>&1; then
+    return 0
+  fi
+  local jlist
+  jlist="$(pm2 jlist 2>/dev/null || true)"
+  for app in sarah-watchdog sarah-daemon sarah-server; do
+    if ! printf '%s' "$jlist" | grep -q "\"name\":\"$app\".*\"status\":\"online\""; then
+      echo "[vm-git-autopull] Detected offline PM2 service '$app' — reviving immediately..."
+      pm2 restart "$app" --update-env 2>/dev/null || pm2 resurrect 2>/dev/null || true
+    fi
+  done
+}
+
 while true; do
+  ensure_pm2_services_alive || true
   sync_once || true
   sleep "$POLL_INTERVAL_SEC"
 done
