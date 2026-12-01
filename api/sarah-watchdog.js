@@ -3122,8 +3122,8 @@ function isSafeHangupSelector(sel) {
   if (typeof sel !== "string") return false;
   const s = sel.trim();
   if (s.length < 4 || s.length > 180) return false;
-  if (/listitem|decline|reject|answer|pickup/i.test(s)) return false;
-  return /#sarah-synthetic-hangup-btn|in-call-end|call-end|end\s*call|hang\s*up|hangup|gv-in-call/i.test(
+  if (/listitem|decline|reject|answer|pickup|^gv-in-call/i.test(s)) return false;
+  return /#sarah-synthetic-hangup-btn|in-call-end|call-end|end\s*call|hang\s*up|hangup/i.test(
     s
   );
 }
@@ -3889,10 +3889,10 @@ async function attachBulletproofCallPickup(page, context) {
             }
             if (!activeCall) {
               const inCallControls = queryAllDeep(
-                'gv-in-call-ng2, gv-in-call, button[aria-label*="Mute" i], button[aria-label*="Unmute" i], button[aria-label*="Hold" i]'
+                'button[aria-label*="Mute" i], button[aria-label*="Unmute" i], button[aria-label*="Hold" i]'
               );
               if (inCallControls.some(
-                (el) => el.offsetWidth > 0 && el.offsetHeight > 0 && !el.closest('gv-call-thread-list-item, gv-thread-list-item, [role="listitem"]')
+                (el) => el.offsetWidth > 0 && el.offsetHeight > 0 && !el.disabled && !el.closest('gv-call-thread-list-item, gv-thread-list-item, [role="listitem"]')
               )) {
                 activeCall = true;
               }
