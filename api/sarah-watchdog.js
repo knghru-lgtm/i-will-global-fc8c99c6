@@ -3086,8 +3086,7 @@ var defaultSelectors = {
     'button[aria-label*="Accept" i]',
     'button[data-call-action="answer"]',
     '[aria-label*="Pick up" i]',
-    'button[mattooltip*="Answer" i]',
-    ".gv-call-response button:first-child"
+    'button[mattooltip*="Answer" i]'
   ],
   hangupSelectors: [
     "#sarah-synthetic-hangup-btn",
@@ -3293,9 +3292,7 @@ var ANTI_HANGUP_DOM_GUARD_SCRIPT = `
     'button[data-call-action="answer"]',
     '[aria-label*="Pick up" i]',
     'button[mattooltip*="Answer" i]',
-    '.gv-call-sidebar button:first-child',
     'gv-in-call-ng2 button[aria-label*="Answer" i]',
-    '.gv-call-response button:first-child',
   ];
 
   function isVisibleCandidate(el) {
@@ -3550,6 +3547,7 @@ async function attachBulletproofCallPickup(page, context) {
   let pickupLock = false;
   let pollBusy = false;
   let consecutiveFrameErrors = 0;
+  let consecutiveCallInactiveTicks = 0;
   let activeCallStartedAtMs = 0;
   let baselineTopCallItem = null;
   let lastPeriodicSettingsAuditMs = 0;
@@ -3820,8 +3818,18 @@ async function attachBulletproofCallPickup(page, context) {
               }
             }
             if (!activeCall) {
+              const inCallControls = queryAllDeep(
+                'gv-in-call-ng2, gv-in-call, button[aria-label*="Mute" i], button[aria-label*="Unmute" i], button[aria-label*="Hold" i]'
+              );
+              if (inCallControls.some(
+                (el) => el.offsetWidth > 0 && el.offsetHeight > 0 && !el.closest('gv-call-thread-list-item, gv-thread-list-item, [role="listitem"]')
+              )) {
+                activeCall = true;
+              }
+            }
+            if (!activeCall) {
               const callPanel = document.querySelector(
-                "gv-call-sidebar gv-in-call, .gv-call-sidebar, #iwg-simulated-gv-active-call"
+                "gv-call-sidebar gv-in-call, gv-in-call-ng2, .gv-call-sidebar, #iwg-simulated-gv-active-call"
               );
               if (callPanel && callPanel.offsetWidth > 0) {
                 const panelTxt = String(callPanel.innerText || "");
@@ -4041,10 +4049,18 @@ async function attachBulletproofCallPickup(page, context) {
         }
       } else {
         const prev = readSarahState();
-        if (domCheck.activeCallInProgress && !prev.activeCallInProgress && activeCallStartedAtMs === 0) {
-          activeCallStartedAtMs = Date.now();
+        if (domCheck.activeCallInProgress) {
+          consecutiveCallInactiveTicks = 0;
+          if (!prev.activeCallInProgress && activeCallStartedAtMs === 0) {
+            activeCallStartedAtMs = Date.now();
+          }
         }
-        if (!domCheck.activeCallInProgress && (prev.activeCallInProgress || activeCallStartedAtMs > 0)) {
+        const isCallEndingCandidate = !domCheck.activeCallInProgress && (prev.activeCallInProgress || activeCallStartedAtMs > 0);
+        if (isCallEndingCandidate) {
+          consecutiveCallInactiveTicks += 1;
+        }
+        if (isCallEndingCandidate && consecutiveCallInactiveTicks >= 7) {
+          consecutiveCallInactiveTicks = 0;
           const startedAt = activeCallStartedAtMs > 0 ? activeCallStartedAtMs : prev.lastCallAnsweredAt ? new Date(prev.lastCallAnsweredAt).getTime() : Date.now();
           const durationMs = Math.max(0, Date.now() - startedAt);
           activeCallStartedAtMs = 0;
@@ -4088,7 +4104,7 @@ async function attachBulletproofCallPickup(page, context) {
               lastFailureReason: latest.lastFailureReason && latest.lastFailureReason.includes("PREMATURE_HANGUP_FAULT") ? null : latest.lastFailureReason
             });
           }
-        } else {
+        } else if (!isCallEndingCandidate) {
           consecutiveFrameErrors = 0;
           writeSarahState({
             isLoggedIn,

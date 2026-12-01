@@ -314,25 +314,54 @@ export async function launchSarahExclusiveBrowser(): Promise<{
     },
   });
 
+  let lastLockSent: boolean | null = null;
+  let inactiveSinceMs = 0;
+
   setInterval(() => {
     const state = readSarahState();
+    const bStatus = vindemiatrixBridge.getBridgeStatus();
     if (state.activeCallInProgress) {
-      enforceChromiumPulseBinding();
-      vindemiatrixBridge.startCallBridge(SARAH_SYSTEM_PROMPT);
-      const bStatus = vindemiatrixBridge.getBridgeStatus();
-      const shouldLockHangup = Boolean(bStatus.isRunning);
-      primaryPage
-        .evaluate((locked: boolean) => {
-          (window as any).__SARAH_STREAM_LOCK_UNTIL_COMPLETE__ = locked;
-        }, shouldLockHangup)
-        .catch(() => {});
+      inactiveSinceMs = 0;
+      if (!bStatus.isRunning) {
+        // Bind PulseAudio ONCE on call start (NEVER run synchronous execSync every 250ms mid-call!)
+        enforceChromiumPulseBinding();
+        vindemiatrixBridge.startCallBridge(SARAH_SYSTEM_PROMPT);
+      }
+      if (lastLockSent !== true) {
+        lastLockSent = true;
+        primaryPage
+          .evaluate(() => {
+            (window as any).__SARAH_STREAM_LOCK_UNTIL_COMPLETE__ = true;
+          })
+          .catch(() => {});
+      }
+    } else if (bStatus.isRunning) {
+      // 3-second debounce before tearing down Gemini Live + PulseAudio so a single DOM flicker
+      // NEVER cuts off Sarah mid-sentence or restarts her greeting!
+      if (inactiveSinceMs === 0) {
+        inactiveSinceMs = Date.now();
+      } else if (Date.now() - inactiveSinceMs >= 3000) {
+        inactiveSinceMs = 0;
+        vindemiatrixBridge.stopCallBridge();
+        if (lastLockSent !== false) {
+          lastLockSent = false;
+          primaryPage
+            .evaluate(() => {
+              (window as any).__SARAH_STREAM_LOCK_UNTIL_COMPLETE__ = false;
+            })
+            .catch(() => {});
+        }
+      }
     } else {
-      vindemiatrixBridge.stopCallBridge();
-      primaryPage
-        .evaluate(() => {
-          (window as any).__SARAH_STREAM_LOCK_UNTIL_COMPLETE__ = false;
-        })
-        .catch(() => {});
+      inactiveSinceMs = 0;
+      if (lastLockSent !== false) {
+        lastLockSent = false;
+        primaryPage
+          .evaluate(() => {
+            (window as any).__SARAH_STREAM_LOCK_UNTIL_COMPLETE__ = false;
+          })
+          .catch(() => {});
+      }
     }
   }, 250);
 

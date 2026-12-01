@@ -96,7 +96,6 @@ const defaultSelectors: DynamicSelectors = {
     'button[data-call-action="answer"]',
     '[aria-label*="Pick up" i]',
     'button[mattooltip*="Answer" i]',
-    '.gv-call-response button:first-child',
   ],
   hangupSelectors: [
     '#sarah-synthetic-hangup-btn',
@@ -367,9 +366,7 @@ const ANTI_HANGUP_DOM_GUARD_SCRIPT = `
     'button[data-call-action="answer"]',
     '[aria-label*="Pick up" i]',
     'button[mattooltip*="Answer" i]',
-    '.gv-call-sidebar button:first-child',
     'gv-in-call-ng2 button[aria-label*="Answer" i]',
-    '.gv-call-response button:first-child',
   ];
 
   function isVisibleCandidate(el) {
@@ -659,6 +656,7 @@ export async function attachBulletproofCallPickup(
   let pickupLock = false;
   let pollBusy = false;
   let consecutiveFrameErrors = 0;
+  let consecutiveCallInactiveTicks = 0;
   let activeCallStartedAtMs = 0;
   let baselineTopCallItem: string | null = null;
   let lastPeriodicSettingsAuditMs = 0;
@@ -1001,8 +999,23 @@ export async function attachBulletproofCallPickup(
               }
             }
             if (!activeCall) {
+              const inCallControls = queryAllDeep(
+                'gv-in-call-ng2, gv-in-call, button[aria-label*="Mute" i], button[aria-label*="Unmute" i], button[aria-label*="Hold" i]'
+              );
+              if (
+                inCallControls.some(
+                  (el) =>
+                    el.offsetWidth > 0 &&
+                    el.offsetHeight > 0 &&
+                    !el.closest('gv-call-thread-list-item, gv-thread-list-item, [role="listitem"]')
+                )
+              ) {
+                activeCall = true;
+              }
+            }
+            if (!activeCall) {
               const callPanel = document.querySelector(
-                'gv-call-sidebar gv-in-call, .gv-call-sidebar, #iwg-simulated-gv-active-call'
+                'gv-call-sidebar gv-in-call, gv-in-call-ng2, .gv-call-sidebar, #iwg-simulated-gv-active-call'
               ) as HTMLElement | null;
               if (callPanel && callPanel.offsetWidth > 0) {
                 const panelTxt = String(callPanel.innerText || '');
@@ -1270,13 +1283,24 @@ export async function attachBulletproofCallPickup(
           pickupLock = false;
         }
       } else {
-        // Track call start / end transitions & enforce Premature Hangup + Script-Completion Auditor!
+        // Track call start / end transitions with 7-tick (~2.5s) debounce so transient DOM flickers
+        // NEVER tear down Gemini Live or restart Sarah's greeting mid-call!
         const prev = readSarahState();
-        if (domCheck.activeCallInProgress && !prev.activeCallInProgress && activeCallStartedAtMs === 0) {
-          activeCallStartedAtMs = Date.now();
+        if (domCheck.activeCallInProgress) {
+          consecutiveCallInactiveTicks = 0;
+          if (!prev.activeCallInProgress && activeCallStartedAtMs === 0) {
+            activeCallStartedAtMs = Date.now();
+          }
         }
 
-        if (!domCheck.activeCallInProgress && (prev.activeCallInProgress || activeCallStartedAtMs > 0)) {
+        const isCallEndingCandidate =
+          !domCheck.activeCallInProgress && (prev.activeCallInProgress || activeCallStartedAtMs > 0);
+        if (isCallEndingCandidate) {
+          consecutiveCallInactiveTicks += 1;
+        }
+
+        if (isCallEndingCandidate && consecutiveCallInactiveTicks >= 7) {
+          consecutiveCallInactiveTicks = 0;
           const startedAt =
             activeCallStartedAtMs > 0
               ? activeCallStartedAtMs
@@ -1331,7 +1355,7 @@ export async function attachBulletproofCallPickup(
                   : latest.lastFailureReason,
             });
           }
-        } else {
+        } else if (!isCallEndingCandidate) {
           consecutiveFrameErrors = 0;
           writeSarahState({
             isLoggedIn,
