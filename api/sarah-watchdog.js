@@ -3098,15 +3098,62 @@ var defaultSelectors = {
   ],
   lastPatchedByGeminiIso: null
 };
+function isSafeAnswerSelector(sel) {
+  if (typeof sel !== "string") return false;
+  const s = sel.trim();
+  if (s.length < 4 || s.length > 180) return false;
+  if (/decline|reject|end\s*call|hang\s*up|in-call-end|call-end|call_end|listitem|settings|search|dialpad/i.test(s)) {
+    return false;
+  }
+  if (/mat-mdc-icon-button|mat-icon-button|mat-icon\b/i.test(s) && !/gv-incoming-call/i.test(s)) {
+    return false;
+  }
+  if (/:first-child|:last-child|:nth-child|:not\(/i.test(s) && !/gv-incoming-call/i.test(s)) {
+    return false;
+  }
+  if (/data-mat-icon-name\s*=\s*['"]?call['"]?/i.test(s)) {
+    return false;
+  }
+  return /#sarah-synthetic-answer-btn|in-call-pickup-call|pickup-call-button|gv-incoming-call|answer|accept|pick\s*up|pick-up/i.test(
+    s
+  );
+}
+function isSafeHangupSelector(sel) {
+  if (typeof sel !== "string") return false;
+  const s = sel.trim();
+  if (s.length < 4 || s.length > 180) return false;
+  if (/listitem|decline|reject|answer|pickup/i.test(s)) return false;
+  return /#sarah-synthetic-hangup-btn|in-call-end|call-end|end\s*call|hang\s*up|hangup|gv-in-call/i.test(
+    s
+  );
+}
 function getDynamicSelectors() {
   try {
     if (fs2.existsSync(SELECTORS_FILE)) {
       const parsed = JSON.parse(fs2.readFileSync(SELECTORS_FILE, "utf-8"));
-      return {
-        answerSelectors: Array.isArray(parsed.answerSelectors) ? Array.from(/* @__PURE__ */ new Set([...defaultSelectors.answerSelectors, ...parsed.answerSelectors])) : defaultSelectors.answerSelectors,
-        hangupSelectors: Array.isArray(parsed.hangupSelectors) ? Array.from(/* @__PURE__ */ new Set([...defaultSelectors.hangupSelectors, ...parsed.hangupSelectors])) : defaultSelectors.hangupSelectors,
+      const rawAns = Array.isArray(parsed.answerSelectors) ? parsed.answerSelectors : [];
+      const rawHup = Array.isArray(parsed.hangupSelectors) ? parsed.hangupSelectors : [];
+      const sanitizedAns = Array.from(
+        /* @__PURE__ */ new Set([...defaultSelectors.answerSelectors, ...rawAns.filter(isSafeAnswerSelector)])
+      ).slice(0, 20);
+      const sanitizedHup = Array.from(
+        /* @__PURE__ */ new Set([...defaultSelectors.hangupSelectors, ...rawHup.filter(isSafeHangupSelector)])
+      ).slice(0, 20);
+      const cleaned = {
+        answerSelectors: sanitizedAns,
+        hangupSelectors: sanitizedHup,
         lastPatchedByGeminiIso: parsed.lastPatchedByGeminiIso ?? null
       };
+      if (rawAns.length !== sanitizedAns.length || rawHup.length !== sanitizedHup.length) {
+        try {
+          fs2.writeFileSync(SELECTORS_FILE, JSON.stringify(cleaned, null, 2), "utf-8");
+          console.warn(
+            `[Sarah Selector Guard] Purged poisoned selectors from ${SELECTORS_FILE} (answer: ${rawAns.length}->${sanitizedAns.length}, hangup: ${rawHup.length}->${sanitizedHup.length}).`
+          );
+        } catch {
+        }
+      }
+      return cleaned;
     }
   } catch {
   }
@@ -3117,9 +3164,16 @@ function getDynamicSelectors() {
   return defaultSelectors;
 }
 function saveDynamicSelectors(patch) {
+  const base = getDynamicSelectors();
+  const nextAns = Array.isArray(patch.answerSelectors) ? Array.from(
+    /* @__PURE__ */ new Set([...defaultSelectors.answerSelectors, ...patch.answerSelectors.filter(isSafeAnswerSelector)])
+  ).slice(0, 20) : base.answerSelectors;
+  const nextHup = Array.isArray(patch.hangupSelectors) ? Array.from(
+    /* @__PURE__ */ new Set([...defaultSelectors.hangupSelectors, ...patch.hangupSelectors.filter(isSafeHangupSelector)])
+  ).slice(0, 20) : base.hangupSelectors;
   const updated = {
-    ...getDynamicSelectors(),
-    ...patch,
+    answerSelectors: nextAns,
+    hangupSelectors: nextHup,
     lastPatchedByGeminiIso: (/* @__PURE__ */ new Date()).toISOString()
   };
   fs2.writeFileSync(SELECTORS_FILE, JSON.stringify(updated, null, 2), "utf-8");
@@ -3765,16 +3819,32 @@ async function attachBulletproofCallPickup(page, context) {
               btn.click();
             }
           }
+          const isVerifiedAnswerElement = (el) => {
+            if (!el || el.offsetWidth <= 0 || el.offsetHeight <= 0) return false;
+            if (el.closest(
+              'gv-call-thread-list-item, gv-thread-list-item, [role="listitem"], gv-dialpad, header, nav'
+            )) {
+              return false;
+            }
+            const fullLabel = `${el.getAttribute("aria-label") || ""} ${el.getAttribute("gv-test-id") || ""} ${el.getAttribute("data-test-id") || ""} ${el.getAttribute("mattooltip") || ""} ${el.className || ""} ${el.innerText || ""}`;
+            if (/decline|reject|end\s*call|hang\s*up|in-call-end|unanswered|settings|search|menu|keypad|audio\s*settings|help|feedback/i.test(
+              fullLabel
+            )) {
+              return false;
+            }
+            const isSynthetic = el.id === "sarah-synthetic-answer-btn" || el.getAttribute("data-sarah-synthetic-test") === "true" || Boolean(el.closest('[data-sarah-synthetic-test="true"]'));
+            if (isSynthetic) return true;
+            if (el.closest("gv-incoming-call")) return true;
+            return /\b(answer|accept\s*call|pick\s*up)\b|in-call-pickup-call|pickup-call-button|data-call-action/i.test(
+              fullLabel
+            );
+          };
           let answerBtn = null;
           if (!lockActive) {
             for (const sel of ansSels) {
               const matches = queryAllDeep(sel).filter((el) => {
-                if (el.offsetWidth <= 0 || el.offsetHeight <= 0) return false;
-                if (el.closest('gv-call-thread-list-item, gv-thread-list-item, [role="listitem"]')) {
-                  return false;
-                }
-                const fullLabel = `${el.getAttribute("aria-label") || ""} ${el.getAttribute("gv-test-id") || ""} ${el.className || ""} ${el.innerText || ""}`;
-                return !/decline|reject|end\s*call|hang\s*up|in-call-end/i.test(fullLabel);
+                const candidate = el.closest('button, [role="button"]') || el;
+                return isVerifiedAnswerElement(candidate);
               });
               if (matches.length > 0) {
                 answerBtn = matches[0].closest('button, [role="button"]') || matches[0];
@@ -4161,7 +4231,8 @@ async function runAutonomousGeminiDiagnosisAndFix(telemetry, forceImmediate = fa
   if (!apiKey) {
     return "Skipped Gemini auto-patch: GEMINI_API_KEY not found in environment.";
   }
-  if (!forceImmediate && Date.now() - lastGeminiPatchAttemptMs < 12e4) return null;
+  const minCooldownMs = forceImmediate ? 3e4 : 12e4;
+  if (Date.now() - lastGeminiPatchAttemptMs < minCooldownMs) return null;
   lastGeminiPatchAttemptMs = Date.now();
   const domSnippet = fs2.existsSync(DOM_SNAPSHOT_PATH) ? fs2.readFileSync(DOM_SNAPSHOT_PATH, "utf-8").slice(0, 14e3) : "No DOM snapshot captured";
   const currentSelectors = getDynamicSelectors();
@@ -4204,15 +4275,16 @@ Respond ONLY with valid JSON matching this schema:
       return `Verified default selectors & Anti-Hangup Guard active; Gemini response unavailable${apiErr}.`;
     }
     const patch = JSON.parse(rawText);
-    const validAnswerSels = Array.isArray(patch.newAnswerSelectors) ? patch.newAnswerSelectors.filter(
-      (s) => typeof s === "string" && s.trim().length > 3 && s !== "button" && !/decline|end\s*call|hang\s*up|in-call-end|call-end|listitem/i.test(s)
-    ) : [];
-    if (validAnswerSels.length > 0) {
+    const validAnswerSels = Array.isArray(patch.newAnswerSelectors) ? patch.newAnswerSelectors.filter(isSafeAnswerSelector) : [];
+    const validHangupSels = Array.isArray(patch.newHangupSelectors) ? patch.newHangupSelectors.filter(isSafeHangupSelector) : [];
+    if (validAnswerSels.length > 0 || validHangupSels.length > 0) {
       saveDynamicSelectors({
         answerSelectors: Array.from(
           /* @__PURE__ */ new Set([...currentSelectors.answerSelectors, ...validAnswerSels])
         ),
-        hangupSelectors: Array.isArray(patch.newHangupSelectors) ? Array.from(/* @__PURE__ */ new Set([...currentSelectors.hangupSelectors, ...patch.newHangupSelectors])) : currentSelectors.hangupSelectors
+        hangupSelectors: Array.from(
+          /* @__PURE__ */ new Set([...currentSelectors.hangupSelectors, ...validHangupSels])
+        )
       });
     }
     if (patch.safeShellCommandToFix && patch.safeShellCommandToFix !== "null" && !patch.safeShellCommandToFix.includes("rm -rf /") && !patch.safeShellCommandToFix.includes(".sarah-chrome-profile")) {
@@ -4510,6 +4582,8 @@ export {
   attachBulletproofCallPickup,
   createWatchdogDashboardApp,
   getDynamicSelectors,
+  isSafeAnswerSelector,
+  isSafeHangupSelector,
   readSarahState,
   runAutonomousGeminiDiagnosisAndFix,
   runWatchdogCycle,

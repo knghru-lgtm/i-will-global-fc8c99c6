@@ -108,19 +108,65 @@ const defaultSelectors: DynamicSelectors = {
   lastPatchedByGeminiIso: null,
 };
 
+export function isSafeAnswerSelector(sel: unknown): sel is string {
+  if (typeof sel !== 'string') return false;
+  const s = sel.trim();
+  if (s.length < 4 || s.length > 180) return false;
+  // Block generic / idle-page icon selectors that cause false-positive clicks on /u/0/calls
+  if (/decline|reject|end\s*call|hang\s*up|in-call-end|call-end|call_end|listitem|settings|search|dialpad/i.test(s)) {
+    return false;
+  }
+  if (/mat-mdc-icon-button|mat-icon-button|mat-icon\b/i.test(s) && !/gv-incoming-call/i.test(s)) {
+    return false;
+  }
+  if (/:first-child|:last-child|:nth-child|:not\(/i.test(s) && !/gv-incoming-call/i.test(s)) {
+    return false;
+  }
+  if (/data-mat-icon-name\s*=\s*['"]?call['"]?/i.test(s)) {
+    return false;
+  }
+  return /#sarah-synthetic-answer-btn|in-call-pickup-call|pickup-call-button|gv-incoming-call|answer|accept|pick\s*up|pick-up/i.test(
+    s
+  );
+}
+
+export function isSafeHangupSelector(sel: unknown): sel is string {
+  if (typeof sel !== 'string') return false;
+  const s = sel.trim();
+  if (s.length < 4 || s.length > 180) return false;
+  if (/listitem|decline|reject|answer|pickup/i.test(s)) return false;
+  return /#sarah-synthetic-hangup-btn|in-call-end|call-end|end\s*call|hang\s*up|hangup|gv-in-call/i.test(
+    s
+  );
+}
+
 export function getDynamicSelectors(): DynamicSelectors {
   try {
     if (fs.existsSync(SELECTORS_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(SELECTORS_FILE, 'utf-8'));
-      return {
-        answerSelectors: Array.isArray(parsed.answerSelectors)
-          ? Array.from(new Set([...defaultSelectors.answerSelectors, ...parsed.answerSelectors]))
-          : defaultSelectors.answerSelectors,
-        hangupSelectors: Array.isArray(parsed.hangupSelectors)
-          ? Array.from(new Set([...defaultSelectors.hangupSelectors, ...parsed.hangupSelectors]))
-          : defaultSelectors.hangupSelectors,
+      const rawAns = Array.isArray(parsed.answerSelectors) ? parsed.answerSelectors : [];
+      const rawHup = Array.isArray(parsed.hangupSelectors) ? parsed.hangupSelectors : [];
+      const sanitizedAns = Array.from(
+        new Set([...defaultSelectors.answerSelectors, ...rawAns.filter(isSafeAnswerSelector)])
+      ).slice(0, 20);
+      const sanitizedHup = Array.from(
+        new Set([...defaultSelectors.hangupSelectors, ...rawHup.filter(isSafeHangupSelector)])
+      ).slice(0, 20);
+      const cleaned: DynamicSelectors = {
+        answerSelectors: sanitizedAns,
+        hangupSelectors: sanitizedHup,
         lastPatchedByGeminiIso: parsed.lastPatchedByGeminiIso ?? null,
       };
+      // Auto-heal poisoned selector store on disk immediately
+      if (rawAns.length !== sanitizedAns.length || rawHup.length !== sanitizedHup.length) {
+        try {
+          fs.writeFileSync(SELECTORS_FILE, JSON.stringify(cleaned, null, 2), 'utf-8');
+          console.warn(
+            `[Sarah Selector Guard] Purged poisoned selectors from ${SELECTORS_FILE} (answer: ${rawAns.length}->${sanitizedAns.length}, hangup: ${rawHup.length}->${sanitizedHup.length}).`
+          );
+        } catch { }
+      }
+      return cleaned;
     }
   } catch { }
   try {
@@ -130,9 +176,20 @@ export function getDynamicSelectors(): DynamicSelectors {
 }
 
 export function saveDynamicSelectors(patch: Partial<DynamicSelectors>): DynamicSelectors {
+  const base = getDynamicSelectors();
+  const nextAns = Array.isArray(patch.answerSelectors)
+    ? Array.from(
+        new Set([...defaultSelectors.answerSelectors, ...patch.answerSelectors.filter(isSafeAnswerSelector)])
+      ).slice(0, 20)
+    : base.answerSelectors;
+  const nextHup = Array.isArray(patch.hangupSelectors)
+    ? Array.from(
+        new Set([...defaultSelectors.hangupSelectors, ...patch.hangupSelectors.filter(isSafeHangupSelector)])
+      ).slice(0, 20)
+    : base.hangupSelectors;
   const updated: DynamicSelectors = {
-    ...getDynamicSelectors(),
-    ...patch,
+    answerSelectors: nextAns,
+    hangupSelectors: nextHup,
     lastPatchedByGeminiIso: new Date().toISOString(),
   };
   fs.writeFileSync(SELECTORS_FILE, JSON.stringify(updated, null, 2), 'utf-8');
@@ -911,6 +968,34 @@ export async function attachBulletproofCallPickup(
             }
           }
 
+          const isVerifiedAnswerElement = (el: HTMLElement): boolean => {
+            if (!el || el.offsetWidth <= 0 || el.offsetHeight <= 0) return false;
+            if (
+              el.closest(
+                'gv-call-thread-list-item, gv-thread-list-item, [role="listitem"], gv-dialpad, header, nav'
+              )
+            ) {
+              return false;
+            }
+            const fullLabel = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('gv-test-id') || ''} ${el.getAttribute('data-test-id') || ''} ${el.getAttribute('mattooltip') || ''} ${el.className || ''} ${el.innerText || ''}`;
+            if (
+              /decline|reject|end\s*call|hang\s*up|in-call-end|unanswered|settings|search|menu|keypad|audio\s*settings|help|feedback/i.test(
+                fullLabel
+              )
+            ) {
+              return false;
+            }
+            const isSynthetic =
+              el.id === 'sarah-synthetic-answer-btn' ||
+              el.getAttribute('data-sarah-synthetic-test') === 'true' ||
+              Boolean(el.closest('[data-sarah-synthetic-test="true"]'));
+            if (isSynthetic) return true;
+            if (el.closest('gv-incoming-call')) return true;
+            return /\b(answer|accept\s*call|pick\s*up)\b|in-call-pickup-call|pickup-call-button|data-call-action/i.test(
+              fullLabel
+            );
+          };
+
           // STEP 1 (HIGHEST PRIORITY): ALWAYS search for Answer button FIRST!
           // Never gate Answer detection behind !activeCall because Google Voice renders a red Decline button
           // (in-call-end-button / call-end-button) right next to the green Answer button during incoming rings!
@@ -918,12 +1003,8 @@ export async function attachBulletproofCallPickup(
           if (!lockActive) {
             for (const sel of ansSels) {
               const matches = queryAllDeep(sel).filter((el) => {
-                if (el.offsetWidth <= 0 || el.offsetHeight <= 0) return false;
-                if (el.closest('gv-call-thread-list-item, gv-thread-list-item, [role="listitem"]')) {
-                  return false;
-                }
-                const fullLabel = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('gv-test-id') || ''} ${el.className || ''} ${el.innerText || ''}`;
-                return !/decline|reject|end\s*call|hang\s*up|in-call-end/i.test(fullLabel);
+                const candidate = (el.closest('button, [role="button"]') as HTMLElement) || el;
+                return isVerifiedAnswerElement(candidate);
               });
               if (matches.length > 0) {
                 answerBtn = (matches[0].closest('button, [role="button"]') as HTMLElement) || matches[0];
@@ -1430,7 +1511,8 @@ export async function runAutonomousGeminiDiagnosisAndFix(
     return 'Skipped Gemini auto-patch: GEMINI_API_KEY not found in environment.';
   }
 
-  if (!forceImmediate && Date.now() - lastGeminiPatchAttemptMs < 120000) return null;
+  const minCooldownMs = forceImmediate ? 30000 : 120000;
+  if (Date.now() - lastGeminiPatchAttemptMs < minCooldownMs) return null;
   lastGeminiPatchAttemptMs = Date.now();
 
   const domSnippet = fs.existsSync(DOM_SNAPSHOT_PATH)
@@ -1483,23 +1565,20 @@ Respond ONLY with valid JSON matching this schema:
     const patch = JSON.parse(rawText);
 
     const validAnswerSels = Array.isArray(patch.newAnswerSelectors)
-      ? patch.newAnswerSelectors.filter(
-        (s: any) =>
-          typeof s === 'string' &&
-          s.trim().length > 3 &&
-          s !== 'button' &&
-          !/decline|end\s*call|hang\s*up|in-call-end|call-end|listitem/i.test(s)
-      )
+      ? patch.newAnswerSelectors.filter(isSafeAnswerSelector)
+      : [];
+    const validHangupSels = Array.isArray(patch.newHangupSelectors)
+      ? patch.newHangupSelectors.filter(isSafeHangupSelector)
       : [];
 
-    if (validAnswerSels.length > 0) {
+    if (validAnswerSels.length > 0 || validHangupSels.length > 0) {
       saveDynamicSelectors({
         answerSelectors: Array.from(
           new Set([...currentSelectors.answerSelectors, ...validAnswerSels])
         ),
-        hangupSelectors: Array.isArray(patch.newHangupSelectors)
-          ? Array.from(new Set([...currentSelectors.hangupSelectors, ...patch.newHangupSelectors]))
-          : currentSelectors.hangupSelectors,
+        hangupSelectors: Array.from(
+          new Set([...currentSelectors.hangupSelectors, ...validHangupSels])
+        ),
       });
     }
 
