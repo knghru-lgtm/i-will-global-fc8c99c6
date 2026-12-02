@@ -18,8 +18,9 @@ import { promisify } from 'node:util';
 const execAsync = promisify(exec);
 const LIVE_HEALTH_URL = process.env.SARAH_LIVE_HEALTH_URL || 'http://127.0.0.1:4098/health/live';
 const API_HEALTH_URL = process.env.SARAH_API_HEALTH_URL || 'http://127.0.0.1:4000/api/health';
-const CHECK_INTERVAL_MS = Number(process.env.GUARDIAN_INTERVAL_MS || 20000);
-const RESTART_COOLDOWN_MS = 90000;
+const CHECK_INTERVAL_MS = Number(process.env.GUARDIAN_INTERVAL_MS || 25000);
+const RESTART_COOLDOWN_MS = 180000;
+const MAX_CONSECUTIVE_FAILURES = 6;
 
 let consecutiveSarahFailures = 0;
 let consecutiveApiFailures = 0;
@@ -70,7 +71,7 @@ async function runGuardianCheck(): Promise<void> {
   await ensurePulseAudioHealthy();
 
   // 1. Check Sarah live browser heartbeat (/health/live)
-  const sarah = await fetchWithTimeout(LIVE_HEALTH_URL, 5500);
+  const sarah = await fetchWithTimeout(LIVE_HEALTH_URL, 12000);
   if (sarah.ok) {
     if (consecutiveSarahFailures > 0) {
       console.log('[Sarah Guardian] Sarah /health/live RECOVERED:', JSON.stringify(sarah.body?.page || {}));
@@ -79,12 +80,12 @@ async function runGuardianCheck(): Promise<void> {
   } else {
     consecutiveSarahFailures += 1;
     console.warn(
-      `[Sarah Guardian] Sarah /health/live unhealthy (#${consecutiveSarahFailures}): status=${sarah.status} err=${sarah.error || sarah.body?.error || 'not_logged_in'}`
+      `[Sarah Guardian] Sarah /health/live unhealthy (#${consecutiveSarahFailures}/${MAX_CONSECUTIVE_FAILURES}): status=${sarah.status} err=${sarah.error || sarah.body?.error || 'not_logged_in'}`
     );
-    if (consecutiveSarahFailures >= 3 && Date.now() - lastSarahRestartMs >= RESTART_COOLDOWN_MS) {
+    if (consecutiveSarahFailures >= MAX_CONSECUTIVE_FAILURES && Date.now() - lastSarahRestartMs >= RESTART_COOLDOWN_MS) {
       lastSarahRestartMs = Date.now();
       consecutiveSarahFailures = 0;
-      console.error('[Sarah Guardian] 3 consecutive /health/live failures — resurrecting sarah-daemon via PM2!');
+      console.error(`[Sarah Guardian] ${MAX_CONSECUTIVE_FAILURES} consecutive /health/live failures — resurrecting sarah-daemon via PM2!`);
       await execAsync(
         'rm -f /home/king/.sarah-chrome-profile/Singleton* /tmp/.X99-lock 2>/dev/null || true; pm2 restart sarah-daemon --update-env'
       ).catch((e) => console.error('[Sarah Guardian] PM2 restart sarah-daemon failed:', e?.message || e));

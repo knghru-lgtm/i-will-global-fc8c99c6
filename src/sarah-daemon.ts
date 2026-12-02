@@ -449,7 +449,7 @@ export async function launchSarahExclusiveBrowser(): Promise<{
           hasSilentAudio: Boolean((window as any).__SARAH_SILENT_AUDIO_CTX__),
           antiHangupGuard: (window as any).__SARAH_ANTI_HANGUP_GUARD__ || 'INACTIVE',
         })),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('page.evaluate timeout (4000ms)')), 4000)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('page.evaluate timeout (10000ms)')), 10000)),
       ]) as any;
 
       const isLoggedIn =
