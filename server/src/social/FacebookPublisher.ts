@@ -16,6 +16,36 @@ import type { DailySocialBatch, SocialPostPayload } from './types.ts';
 export const FACEBOOK_PAGE_HANDLE = 'IWGIAHealthCareAgent';
 export const FACEBOOK_PAGE_URL = 'https://www.facebook.com/IWGIAHealthCareAgent';
 const GRAPH_API_BASE = 'https://graph.facebook.com/v21.0';
+const PUBLIC_MEDIA_BASE = String(process.env.APP_URL || 'https://voice.iwillglobal.com').replace(/\/+$/, '');
+
+const BRANDED_VIDEO_POOL = [
+  `${PUBLIC_MEDIA_BASE}/videos/welcome-video.mp4`,
+  `${PUBLIC_MEDIA_BASE}/videos/medicare-guide-2027.mp4`,
+];
+
+const BRANDED_IMAGE_POOL = [
+  `${PUBLIC_MEDIA_BASE}/iwg-hero.png`,
+  `${PUBLIC_MEDIA_BASE}/avatar_agent.png`,
+  `${PUBLIC_MEDIA_BASE}/avatar_maya.png`,
+];
+
+export function selectFacebookMediaAsset(post: SocialPostPayload): {
+  kind: 'video' | 'photo';
+  url: string;
+} {
+  const isVideoSlot = post.format === 'short_form_video' || post.format === 'evening_check_in';
+  const hashSeed = Array.from(String(post.id || '0')).reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+  if (isVideoSlot) {
+    return {
+      kind: 'video',
+      url: BRANDED_VIDEO_POOL[hashSeed % BRANDED_VIDEO_POOL.length],
+    };
+  }
+  return {
+    kind: 'photo',
+    url: BRANDED_IMAGE_POOL[hashSeed % BRANDED_IMAGE_POOL.length],
+  };
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -195,30 +225,84 @@ export async function publishPostToFacebook(
   }
 
   const { pageId } = await resolveFacebookPageId(token);
+  const media = selectFacebookMediaAsset(post);
 
-  const feedBody = new URLSearchParams({
-    message,
-    access_token: token,
-  });
+  let facebookPostId = '';
+  let mediaKindUsed: 'video' | 'photo' | 'feed' = media.kind;
+  let lastError = '';
 
-  const postRes = await fetch(`${GRAPH_API_BASE}/${encodeURIComponent(pageId)}/feed`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: feedBody.toString(),
-  });
-  const postData: any = await postRes.json();
-
-  if (!postRes.ok || !postData?.id) {
-    return {
-      ok: false,
-      pageUrl: FACEBOOK_PAGE_URL,
-      pageId,
-      localPostId: post.id,
-      reason: `Meta Graph API feed publish failed: ${postData?.error?.message || postRes.statusText}`,
-    };
+  // 1. Primary Rich Media Publish: Short Video (/videos) or Branded Photo (/photos)
+  if (media.kind === 'video') {
+    const vidBody = new URLSearchParams({
+      file_url: media.url,
+      title: String(post.scroll_stopping_hook || 'I Will Global Insurance & Financial Services').slice(0, 240),
+      description: message,
+      access_token: token,
+    });
+    const vidRes = await fetch(`${GRAPH_API_BASE}/${encodeURIComponent(pageId)}/videos`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: vidBody.toString(),
+    });
+    const vidData: any = await vidRes.json().catch(() => ({}));
+    if (vidRes.ok && vidData?.id) {
+      facebookPostId = String(vidData.id);
+    } else {
+      lastError = vidData?.error?.message || vidRes.statusText;
+    }
   }
 
-  const facebookPostId = String(postData.id);
+  // 2. Photo publish (primary for photo slots, or fallback if video upload failed)
+  if (!facebookPostId) {
+    mediaKindUsed = 'photo';
+    const photoUrl = media.kind === 'photo' ? media.url : BRANDED_IMAGE_POOL[0];
+    const photoBody = new URLSearchParams({
+      url: photoUrl,
+      caption: message,
+      published: 'true',
+      access_token: token,
+    });
+    const photoRes = await fetch(`${GRAPH_API_BASE}/${encodeURIComponent(pageId)}/photos`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: photoBody.toString(),
+    });
+    const photoData: any = await photoRes.json().catch(() => ({}));
+    if (photoRes.ok && (photoData?.post_id || photoData?.id)) {
+      facebookPostId = String(photoData.post_id || photoData.id);
+    } else {
+      lastError = photoData?.error?.message || photoRes.statusText;
+    }
+  }
+
+  // 3. Final fallback to text /feed only if both video and photo endpoints rejected
+  if (!facebookPostId) {
+    mediaKindUsed = 'feed';
+    const feedBody = new URLSearchParams({
+      message,
+      access_token: token,
+    });
+    const postRes = await fetch(`${GRAPH_API_BASE}/${encodeURIComponent(pageId)}/feed`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: feedBody.toString(),
+    });
+    const postData: any = await postRes.json().catch(() => ({}));
+    if (!postRes.ok || !postData?.id) {
+      return {
+        ok: false,
+        pageUrl: FACEBOOK_PAGE_URL,
+        pageId,
+        localPostId: post.id,
+        reason: `Meta Graph API publish failed (${lastError || postData?.error?.message || postRes.statusText})`,
+      };
+    }
+    facebookPostId = String(postData.id);
+  }
+
+  console.log(
+    `[FacebookPublisher] Published ${post.id} as ${mediaKindUsed.toUpperCase()} (${media.url}) -> ${facebookPostId}`
+  );
   let facebookCommentId: string | null = null;
 
   const firstComment = String(post.facebook_copy?.first_comment_link || '').trim();

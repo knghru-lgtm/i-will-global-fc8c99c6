@@ -1,5 +1,6 @@
 import { execSync } from 'child_process';
 import * as fs from 'fs';
+import * as http from 'http';
 import { createRequire } from 'module';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
@@ -143,7 +144,7 @@ export async function launchSarahExclusiveBrowser(): Promise<{
       '--disable-backgrounding-occluded-windows',
       '--disable-renderer-backgrounding',
       '--disable-blink-features=AutomationControlled',
-      '--disable-features=AudioServiceOutOfProcess,TranslateUI,BlinkGenPropertyTrees',
+      '--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,AudioServiceOutOfProcess,TranslateUI,BlinkGenPropertyTrees',
       '--alsa-output-device=pulse',
       '--remote-debugging-address=127.0.0.1',
       '--remote-debugging-port=9222',
@@ -183,8 +184,51 @@ export async function launchSarahExclusiveBrowser(): Promise<{
   await lockBrowserToSarahOnly(browser, primaryPage);
   setInterval(() => enforceExclusiveSarahCallOwnership().catch(() => {}), 10000);
 
-  // Polyfill tsx/esbuild __name helper on every navigation
-  await primaryPage.evaluateOnNewDocument('window.__name = (fn) => fn;').catch(() => {});
+  // Polyfill tsx/esbuild __name helper & inject permanent WebLock + Silent AudioContext keep-alive
+  // so Chromium NEVER suspends Google Voice's incoming-call WebSocket during multi-hour idle windows.
+  const KEEP_ALIVE_SCRIPT = `
+    (() => {
+      window.__name = (fn) => fn;
+      if (window.__SARAH_KEEPALIVE_INSTALLED__) return;
+      window.__SARAH_KEEPALIVE_INSTALLED__ = true;
+      window.__SARAH_WEBLOCK_ACTIVE__ = false;
+      try {
+        if (navigator.locks && typeof navigator.locks.request === 'function') {
+          navigator.locks.request('sarah_gv_keepalive', () => {
+            window.__SARAH_WEBLOCK_ACTIVE__ = true;
+            return new Promise(() => {});
+          }).catch(() => {});
+        }
+      } catch {}
+      const startSilentAudioKeepAlive = () => {
+        try {
+          if (window.__SARAH_SILENT_AUDIO_CTX__) {
+            if (window.__SARAH_SILENT_AUDIO_CTX__.state === 'suspended') {
+              window.__SARAH_SILENT_AUDIO_CTX__.resume().catch(() => {});
+            }
+            return;
+          }
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return;
+          const ctx = new AudioCtx();
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.frequency.value = 1;
+          gain.gain.value = 0.000001;
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start();
+          window.__SARAH_SILENT_AUDIO_CTX__ = ctx;
+          window.__sarahAudioContexts = window.__sarahAudioContexts || [];
+          window.__sarahAudioContexts.push(ctx);
+        } catch {}
+      };
+      startSilentAudioKeepAlive();
+      setInterval(startSilentAudioKeepAlive, 15000);
+    })();
+  `;
+  await primaryPage.evaluateOnNewDocument(KEEP_ALIVE_SCRIPT).catch(() => {});
+  await primaryPage.evaluate(KEEP_ALIVE_SCRIPT).catch(() => {});
 
   const hydrateFromVaultCookies = async () => {
     try {
@@ -385,6 +429,67 @@ export async function launchSarahExclusiveBrowser(): Promise<{
       }),
     }).catch(() => {});
   }, 6000);
+
+  // Expose internal /health/live heartbeat endpoint on 127.0.0.1:4098 for out-of-process sarah-guardian
+  const liveHealthPort = Number(process.env.SARAH_LIVE_HEALTH_PORT || 4098);
+  const liveHealthServer = http.createServer(async (req, res) => {
+    if (req.url !== '/health/live') {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Not found' }));
+      return;
+    }
+    try {
+      const state = readSarahState();
+      const pageProbe = await Promise.race([
+        primaryPage.evaluate(() => ({
+          url: location.href,
+          readyState: document.readyState,
+          visibilityState: document.visibilityState,
+          webLockActive: Boolean((window as any).__SARAH_WEBLOCK_ACTIVE__),
+          hasSilentAudio: Boolean((window as any).__SARAH_SILENT_AUDIO_CTX__),
+          antiHangupGuard: (window as any).__SARAH_ANTI_HANGUP_GUARD__ || 'INACTIVE',
+        })),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('page.evaluate timeout (4000ms)')), 4000)),
+      ]) as any;
+
+      const isLoggedIn =
+        typeof pageProbe?.url === 'string' &&
+        pageProbe.url.includes('voice.google.com') &&
+        !pageProbe.url.includes('accounts.google.com') &&
+        !pageProbe.url.includes('/about');
+
+      const ok = Boolean(isLoggedIn && pageProbe?.readyState === 'complete');
+      res.writeHead(ok ? 200 : 503, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok,
+          voiceProfile: VOICE_PROFILE,
+          line: '+14803319455',
+          isLoggedIn,
+          page: pageProbe,
+          activeCallInProgress: state.activeCallInProgress,
+          totalCallsAnswered: state.totalCallsAnswered,
+          totalMissedOrFailed: state.totalMissedOrFailed,
+          checkedAtIso: new Date().toISOString(),
+        })
+      );
+    } catch (err: any) {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: false,
+          error: err?.message || String(err),
+          checkedAtIso: new Date().toISOString(),
+        })
+      );
+    }
+  });
+  liveHealthServer.on('error', (err: any) => {
+    console.warn(`[Sarah Daemon] /health/live port ${liveHealthPort} bind warning:`, err?.message || err);
+  });
+  liveHealthServer.listen(liveHealthPort, '127.0.0.1', () => {
+    console.log(`[Sarah Daemon] Internal /health/live heartbeat listening on http://127.0.0.1:${liveHealthPort}/health/live`);
+  });
 
   console.log(
     `[Sarah Daemon] Live! Exclusive Google Voice Pickup + Gemini ${VOICE_PROFILE} Audio Bridge active.`

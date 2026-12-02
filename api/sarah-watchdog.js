@@ -3338,6 +3338,8 @@ var ANTI_HANGUP_DOM_GUARD_SCRIPT = `
     'button.pickup-call-button',
     'gv-incoming-call button[gv-call-chip]:not(:has(.decline-icon))',
     'gv-incoming-call button:not([aria-label*="Decline" i]):not(.call-end-button)',
+    'gv-incoming-call button.mat-mdc-icon-button:not([aria-label*="Decline" i])',
+    'gv-call-sidebar button[aria-label*="Answer" i]',
     'button[aria-label*="Answer" i]',
     'div[role="button"][aria-label*="Answer" i]',
     'button[data-test-id*="answer" i]',
@@ -3352,9 +3354,9 @@ var ANTI_HANGUP_DOM_GUARD_SCRIPT = `
   function isVisibleCandidate(el) {
     if (!el || el.disabled) return false;
     if (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true') return false;
-    if (el.closest('gv-call-thread-list-item, gv-thread-list-item, [role="listitem"]')) return false;
+    if (el.closest('gv-call-thread-list-item, gv-thread-list-item, [role="listitem"], gv-dialpad, header, nav')) return false;
     const label = ((el.getAttribute('aria-label') || '') + ' ' + (el.className || '') + ' ' + (el.innerText || '')).toLowerCase();
-    if (/decline|reject|ignore|hang\\s*up|end\\s*call/i.test(label)) return false;
+    if (/decline|reject|ignore|hang\\s*up|end\\s*call|unanswered/i.test(label)) return false;
     try {
       if (el.offsetWidth <= 0 || el.offsetHeight <= 0) return false;
       const s = window.getComputedStyle(el);
@@ -3384,13 +3386,16 @@ var ANTI_HANGUP_DOM_GUARD_SCRIPT = `
       btn.click();
       btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
       btn.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+      if (typeof window.__sarahNotifyIncomingRing === 'function') {
+        try { window.__sarahNotifyIncomingRing({ x: cx, y: cy, synthetic: btn.id === 'sarah-synthetic-answer-btn' }); } catch {}
+      }
       console.log('[Sarah Fast-Pickup] Executed atomic multi-event Answer pickup in <50ms.');
       return true;
     } catch (e) {
       console.error('[Sarah Fast-Pickup Error]', e);
       return false;
     } finally {
-      setTimeout(() => { window.__SARAH_ANSWER_LOCK__ = false; }, 1800);
+      setTimeout(() => { window.__SARAH_ANSWER_LOCK__ = false; }, 250);
     }
   }
 
@@ -3407,6 +3412,18 @@ var ANTI_HANGUP_DOM_GUARD_SCRIPT = `
         }
       } catch {}
     }
+    // Fallback text match for Material Design Components (MDC) Answer buttons lacking aria-label/gv-test-id
+    try {
+      const btns = document.querySelectorAll('button, [role="button"]');
+      for (let i = 0; i < btns.length; i++) {
+        const b = btns[i];
+        if (!isVisibleCandidate(b)) continue;
+        const txt = String(b.innerText || b.textContent || '').trim();
+        if (/^\\s*(answer|accept\\s*call|pick\\s*up)\\s*$/i.test(txt)) {
+          return triggerInPageAnswerPickup(b);
+        }
+      }
+    } catch {}
     return false;
   }
 
@@ -3579,6 +3596,22 @@ async function attachBulletproofCallPickup(page, context) {
     await cdp.send("Page.enable");
     await cdp.send("Page.setWebLifecycleState", { state: "active" }).catch(() => {
     });
+  } catch {
+  }
+  try {
+    await page.exposeFunction(
+      "__sarahNotifyIncomingRing",
+      async (info) => {
+        if (info?.synthetic) return;
+        if (typeof info?.x === "number" && typeof info?.y === "number" && info.x > 0 && info.y > 0) {
+          console.log(
+            `[Sarah Fast-Pickup Bridge] Trusted Puppeteer mouse click at (${info.x}, ${info.y}) for MDC Answer button!`
+          );
+          await page.mouse.click(info.x, info.y, { delay: 20 }).catch(() => {
+          });
+        }
+      }
+    );
   } catch {
   }
   await page.evaluateOnNewDocument(ANTI_HANGUP_DOM_GUARD_SCRIPT).catch(() => {

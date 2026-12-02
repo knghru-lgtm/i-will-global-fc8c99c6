@@ -17968,6 +17968,30 @@ import { fileURLToPath as fileURLToPath4 } from "node:url";
 var FACEBOOK_PAGE_HANDLE = "IWGIAHealthCareAgent";
 var FACEBOOK_PAGE_URL = "https://www.facebook.com/IWGIAHealthCareAgent";
 var GRAPH_API_BASE = "https://graph.facebook.com/v21.0";
+var PUBLIC_MEDIA_BASE = String(process.env.APP_URL || "https://voice.iwillglobal.com").replace(/\/+$/, "");
+var BRANDED_VIDEO_POOL = [
+  `${PUBLIC_MEDIA_BASE}/videos/welcome-video.mp4`,
+  `${PUBLIC_MEDIA_BASE}/videos/medicare-guide-2027.mp4`
+];
+var BRANDED_IMAGE_POOL = [
+  `${PUBLIC_MEDIA_BASE}/iwg-hero.png`,
+  `${PUBLIC_MEDIA_BASE}/avatar_agent.png`,
+  `${PUBLIC_MEDIA_BASE}/avatar_maya.png`
+];
+function selectFacebookMediaAsset(post) {
+  const isVideoSlot = post.format === "short_form_video" || post.format === "evening_check_in";
+  const hashSeed = Array.from(String(post.id || "0")).reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+  if (isVideoSlot) {
+    return {
+      kind: "video",
+      url: BRANDED_VIDEO_POOL[hashSeed % BRANDED_VIDEO_POOL.length]
+    };
+  }
+  return {
+    kind: "photo",
+    url: BRANDED_IMAGE_POOL[hashSeed % BRANDED_IMAGE_POOL.length]
+  };
+}
 var __dirname3 = path9.dirname(fileURLToPath4(import.meta.url));
 var REPO_ROOT3 = path9.resolve(__dirname3, "..", "..", "..");
 var LEDGER_PATH = path9.join(REPO_ROOT3, "server", "data", "social_queue", "published-facebook.json");
@@ -18094,26 +18118,76 @@ async function publishPostToFacebook(post, options = {}) {
     };
   }
   const { pageId } = await resolveFacebookPageId(token);
-  const feedBody = new URLSearchParams({
-    message,
-    access_token: token
-  });
-  const postRes = await fetch(`${GRAPH_API_BASE}/${encodeURIComponent(pageId)}/feed`, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: feedBody.toString()
-  });
-  const postData = await postRes.json();
-  if (!postRes.ok || !postData?.id) {
-    return {
-      ok: false,
-      pageUrl: FACEBOOK_PAGE_URL,
-      pageId,
-      localPostId: post.id,
-      reason: `Meta Graph API feed publish failed: ${postData?.error?.message || postRes.statusText}`
-    };
+  const media = selectFacebookMediaAsset(post);
+  let facebookPostId = "";
+  let mediaKindUsed = media.kind;
+  let lastError = "";
+  if (media.kind === "video") {
+    const vidBody = new URLSearchParams({
+      file_url: media.url,
+      title: String(post.scroll_stopping_hook || "I Will Global Insurance & Financial Services").slice(0, 240),
+      description: message,
+      access_token: token
+    });
+    const vidRes = await fetch(`${GRAPH_API_BASE}/${encodeURIComponent(pageId)}/videos`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: vidBody.toString()
+    });
+    const vidData = await vidRes.json().catch(() => ({}));
+    if (vidRes.ok && vidData?.id) {
+      facebookPostId = String(vidData.id);
+    } else {
+      lastError = vidData?.error?.message || vidRes.statusText;
+    }
   }
-  const facebookPostId = String(postData.id);
+  if (!facebookPostId) {
+    mediaKindUsed = "photo";
+    const photoUrl = media.kind === "photo" ? media.url : BRANDED_IMAGE_POOL[0];
+    const photoBody = new URLSearchParams({
+      url: photoUrl,
+      caption: message,
+      published: "true",
+      access_token: token
+    });
+    const photoRes = await fetch(`${GRAPH_API_BASE}/${encodeURIComponent(pageId)}/photos`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: photoBody.toString()
+    });
+    const photoData = await photoRes.json().catch(() => ({}));
+    if (photoRes.ok && (photoData?.post_id || photoData?.id)) {
+      facebookPostId = String(photoData.post_id || photoData.id);
+    } else {
+      lastError = photoData?.error?.message || photoRes.statusText;
+    }
+  }
+  if (!facebookPostId) {
+    mediaKindUsed = "feed";
+    const feedBody = new URLSearchParams({
+      message,
+      access_token: token
+    });
+    const postRes = await fetch(`${GRAPH_API_BASE}/${encodeURIComponent(pageId)}/feed`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: feedBody.toString()
+    });
+    const postData = await postRes.json().catch(() => ({}));
+    if (!postRes.ok || !postData?.id) {
+      return {
+        ok: false,
+        pageUrl: FACEBOOK_PAGE_URL,
+        pageId,
+        localPostId: post.id,
+        reason: `Meta Graph API publish failed (${lastError || postData?.error?.message || postRes.statusText})`
+      };
+    }
+    facebookPostId = String(postData.id);
+  }
+  console.log(
+    `[FacebookPublisher] Published ${post.id} as ${mediaKindUsed.toUpperCase()} (${media.url}) -> ${facebookPostId}`
+  );
   let facebookCommentId = null;
   const firstComment = String(post.facebook_copy?.first_comment_link || "").trim();
   if (firstComment) {
@@ -18173,7 +18247,7 @@ import { fileURLToPath as fileURLToPath5 } from "node:url";
 var INSTAGRAM_HANDLE = "iwillglobal";
 var INSTAGRAM_URL = "https://www.instagram.com/iwillglobal/";
 var GRAPH_API_BASE2 = "https://graph.facebook.com/v21.0";
-var DEFAULT_IMAGE_URL = "https://iwillglobal.com/logo.png";
+var DEFAULT_IMAGE_URL = "https://voice.iwillglobal.com/iwg-hero.png";
 var __dirname4 = path10.dirname(fileURLToPath5(import.meta.url));
 var REPO_ROOT4 = path10.resolve(__dirname4, "..", "..", "..");
 var LEDGER_PATH2 = path10.join(REPO_ROOT4, "server", "data", "social_queue", "published-instagram.json");

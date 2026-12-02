@@ -19,7 +19,7 @@ import { getFacebookPageAccessToken, resolveFacebookPageId } from './FacebookPub
 export const INSTAGRAM_HANDLE = 'iwillglobal';
 export const INSTAGRAM_URL = 'https://www.instagram.com/iwillglobal/';
 const GRAPH_API_BASE = 'https://graph.facebook.com/v21.0';
-const DEFAULT_IMAGE_URL = 'https://iwillglobal.com/logo.png';
+const DEFAULT_IMAGE_URL = 'https://voice.iwillglobal.com/iwg-hero.png';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
