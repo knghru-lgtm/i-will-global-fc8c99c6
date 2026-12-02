@@ -710,17 +710,35 @@ export async function attachBulletproofCallPickup(
     await cdp.send('Page.setWebLifecycleState', { state: 'active' }).catch(() => { });
   } catch { }
 
+  let lastFastPickupAtMs = 0;
+
   try {
     await page.exposeFunction(
       '__sarahNotifyIncomingRing',
       async (info: { x?: number; y?: number; synthetic?: boolean }) => {
         if (info?.synthetic) return;
+        const now = Date.now();
+        const isNewCall = now - lastFastPickupAtMs > 15000;
+        lastFastPickupAtMs = now;
         if (typeof info?.x === 'number' && typeof info?.y === 'number' && info.x > 0 && info.y > 0) {
           console.log(
             `[Sarah Fast-Pickup Bridge] Trusted Puppeteer mouse click at (${info.x}, ${info.y}) for MDC Answer button!`
           );
           await page.mouse.click(info.x, info.y, { delay: 20 }).catch(() => {});
         }
+        // IMMEDIATELY flip activeCallInProgress=true so Gemini Live (Vindemiatrix) starts within 250ms
+        // even if Google Voice's MDC UI hides the Answer button faster than the 350ms poller!
+        const cur = readSarahState();
+        writeSarahState({
+          activeCallInProgress: true,
+          sarahVoiceStreamActive: true,
+          voiceSessionState: 'ACTIVE_SPEAKING',
+          incomingRingDetectedAt: new Date(now).toISOString(),
+          lastCallAnsweredAt: new Date(now).toISOString(),
+          totalCallsDetected: isNewCall ? cur.totalCallsDetected + 1 : cur.totalCallsDetected,
+          totalCallsAnswered: isNewCall ? cur.totalCallsAnswered + 1 : cur.totalCallsAnswered,
+          lastFailureReason: null,
+        });
       }
     );
   } catch { }
@@ -1131,6 +1149,21 @@ export async function attachBulletproofCallPickup(
               }
             }
             if (!activeCall) {
+              // Material Design Components (MDC) red Hang Up button renders <mat-icon>call_end</mat-icon>
+              const matIcons = queryAllDeep('mat-icon');
+              if (
+                matIcons.some(
+                  (ic) =>
+                    ic.offsetWidth > 0 &&
+                    ic.offsetHeight > 0 &&
+                    String(ic.textContent || '').trim() === 'call_end' &&
+                    !ic.closest('gv-call-thread-list-item, gv-thread-list-item, [role="listitem"]')
+                )
+              ) {
+                activeCall = true;
+              }
+            }
+            if (!activeCall) {
               const callPanel = document.querySelector(
                 'gv-call-sidebar gv-in-call, gv-in-call-ng2, .gv-call-sidebar, #iwg-simulated-gv-active-call'
               ) as HTMLElement | null;
@@ -1403,7 +1436,9 @@ export async function attachBulletproofCallPickup(
         // Track call start / end transitions with 7-tick (~2.5s) debounce so transient DOM flickers
         // NEVER tear down Gemini Live or restart Sarah's greeting mid-call!
         const prev = readSarahState();
-        if (domCheck.activeCallInProgress) {
+        const withinFastPickupGrace = lastFastPickupAtMs > 0 && Date.now() - lastFastPickupAtMs < 10000;
+        const effectiveActiveCall = domCheck.activeCallInProgress || withinFastPickupGrace;
+        if (effectiveActiveCall) {
           consecutiveCallInactiveTicks = 0;
           if (!prev.activeCallInProgress && activeCallStartedAtMs === 0) {
             activeCallStartedAtMs = Date.now();
@@ -1411,7 +1446,7 @@ export async function attachBulletproofCallPickup(
         }
 
         const isCallEndingCandidate =
-          !domCheck.activeCallInProgress && (prev.activeCallInProgress || activeCallStartedAtMs > 0);
+          !effectiveActiveCall && (prev.activeCallInProgress || activeCallStartedAtMs > 0);
         if (isCallEndingCandidate) {
           consecutiveCallInactiveTicks += 1;
         }
@@ -1479,11 +1514,11 @@ export async function attachBulletproofCallPickup(
             gvUrl: url,
             antiHangupGuard: domCheck.antiHangupGuardActive ? 'ACTIVE' : ANTI_HANGUP_GUARD_STATUS,
             geminiVoiceEngineReady: Boolean(resolveActiveGeminiKey()),
-            activeCallInProgress: domCheck.activeCallInProgress,
-            sarahVoiceStreamActive: domCheck.activeCallInProgress
+            activeCallInProgress: effectiveActiveCall,
+            sarahVoiceStreamActive: effectiveActiveCall
               ? Boolean(prev.sarahVoiceStreamActive || domCheck.sarahVoiceStreamActive || true)
               : false,
-            voiceSessionState: domCheck.activeCallInProgress
+            voiceSessionState: effectiveActiveCall
               ? prev.voiceSessionState === 'IDLE'
                 ? 'ACTIVE_SPEAKING'
                 : prev.voiceSessionState
@@ -1686,10 +1721,7 @@ export async function runWatchdogCycle() {
 
   const pulseAudioSinkReady = await enforcePulseAudioVirtualBridgeBinding();
   if (!pulseAudioSinkReady && process.platform === 'linux') {
-    await execAsync(
-      'export XDG_RUNTIME_DIR="/run/user/$(id -u)"; pulseaudio --check 2>/dev/null || pulseaudio -D --exit-idle-time=-1 --system=false --disallow-module-loading=false 2>/dev/null || true; pactl load-module module-null-sink sink_name=gv_speaker rate=48000 channels=1 2>/dev/null || true; pactl load-module module-null-sink sink_name=gv_mic_sink rate=48000 channels=1 2>/dev/null || true; pactl load-module module-remap-source master=gv_mic_sink.monitor source_name=sarah_virtual_mic rate=48000 channels=1 2>/dev/null || true; pactl set-default-sink gv_speaker 2>/dev/null || true; pactl set-default-source sarah_virtual_mic 2>/dev/null || true; pactl set-sink-mute gv_speaker 0 2>/dev/null || true; pactl set-sink-mute gv_mic_sink 0 2>/dev/null || true; pactl set-source-mute sarah_virtual_mic 0 2>/dev/null || true'
-    ).catch(() => { });
-    logRepair('Reloaded PulseAudio 48kHz gv_speaker / gv_mic_sink / sarah_virtual_mic topology');
+    logRepair('PulseAudio virtual bridge check returned false (will retry next cycle without duplicating sinks)');
   }
 
   const detachedFrameFault = /detached Frame|Target closed|Session closed/i.test(

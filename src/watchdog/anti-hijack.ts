@@ -136,16 +136,19 @@ export async function enforceExclusiveSarahCallOwnership(): Promise<AntiHijackAu
         continue;
       }
 
+      // Only enforce single-instance deduplication on Sarah's own profile root processes
+      if (!/\.sarah-chrome-profile|sarah-gv-profile/i.test(args)) {
+        continue;
+      }
+
       if (!args.includes('--type=') && !args.includes('crashpad')) {
         rootBrowserPids.push(pid);
       }
     }
 
     if (rootBrowserPids.length > 1) {
-      const keepPid =
-        authorizedRootPid && rootBrowserPids.includes(authorizedRootPid)
-          ? authorizedRootPid
-          : Math.max(...rootBrowserPids);
+      // ALWAYS keep the NEWEST Sarah Chrome PID so a freshly-spawned browser is NEVER killed during restart!
+      const keepPid = Math.max(...rootBrowserPids);
       for (const rPid of rootBrowserPids) {
         if (rPid !== keepPid) {
           try {
