@@ -30,6 +30,19 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const QUEUE_DIR = path.join(REPO_ROOT, 'server', 'data', 'social_queue');
 
+for (const envPath of [path.join(REPO_ROOT, '.env'), path.join(REPO_ROOT, 'server', '.env')]) {
+  if (!fs.existsSync(envPath)) continue;
+  for (const line of fs.readFileSync(envPath, 'utf-8').split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t || t.startsWith('#')) continue;
+    const eq = t.indexOf('=');
+    if (eq <= 0) continue;
+    const k = t.slice(0, eq).trim();
+    const v = t.slice(eq + 1).trim().replace(/^['"]|['"]$/g, '');
+    if (process.env[k] === undefined) process.env[k] = v;
+  }
+}
+
 fs.mkdirSync(QUEUE_DIR, { recursive: true });
 
 async function main() {

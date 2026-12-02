@@ -40,6 +40,7 @@ export interface InstagramPublishResult {
   igAccountId?: string;
   localPostId: string;
   instagramMediaId?: string;
+  permalink?: string;
   skipped?: boolean;
   reason?: string;
 }
@@ -73,7 +74,12 @@ export async function resolveInstagramAccountId(accessToken: string): Promise<{
   igAccountId: string;
   username: string;
 }> {
-  let igId = String(process.env.INSTAGRAM_ACCOUNT_ID || process.env.IG_USER_ID || '').trim();
+  let igId = String(
+    process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID ||
+      process.env.INSTAGRAM_ACCOUNT_ID ||
+      process.env.IG_USER_ID ||
+      ''
+  ).trim();
 
   if (!igId) {
     const { pageId } = await resolveFacebookPageId(accessToken);
@@ -234,9 +240,31 @@ export async function publishPostToInstagram(
     };
   }
 
+  const containerId = String(createData.id);
+
+  // Step 1b: Poll container status until FINISHED (up to 30s)
+  for (let attempt = 0; attempt < 15; attempt++) {
+    const stRes = await fetch(
+      `${GRAPH_API_BASE}/${encodeURIComponent(containerId)}?fields=status_code,status&access_token=${encodeURIComponent(token)}`
+    );
+    const stData: any = await stRes.json().catch(() => ({}));
+    const code = String(stData?.status_code || '').toUpperCase();
+    if (code === 'FINISHED' || !code) break;
+    if (code === 'ERROR' || code === 'EXPIRED') {
+      return {
+        ok: false,
+        instagramUrl: INSTAGRAM_URL,
+        igAccountId,
+        localPostId: post.id,
+        reason: `Instagram media container failed with status_code=${code}: ${stData?.status || 'unknown error'}`,
+      };
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+
   // Step 2: Publish IG Media Container
   const publishBody = new URLSearchParams({
-    creation_id: String(createData.id),
+    creation_id: containerId,
     access_token: token,
   });
   const pubRes = await fetch(`${GRAPH_API_BASE}/${encodeURIComponent(igAccountId)}/media_publish`, {
@@ -256,12 +284,23 @@ export async function publishPostToInstagram(
   }
 
   const instagramMediaId = String(pubData.id);
+  let permalink = INSTAGRAM_URL;
+  try {
+    const pmRes = await fetch(
+      `${GRAPH_API_BASE}/${encodeURIComponent(instagramMediaId)}?fields=permalink&access_token=${encodeURIComponent(token)}`
+    );
+    const pmData: any = await pmRes.json();
+    if (pmRes.ok && pmData?.permalink) permalink = String(pmData.permalink);
+  } catch {
+    // fallback to profile URL
+  }
+
   ledger.push({
     local_post_id: post.id,
     date_mst: post.date_mst,
     slot_time_mst: post.slot_time_mst,
     instagram_media_id: instagramMediaId,
-    instagram_url: INSTAGRAM_URL,
+    instagram_url: permalink,
     published_at_iso: new Date().toISOString(),
   });
   savePublishedInstagramLedger(ledger);
@@ -272,6 +311,7 @@ export async function publishPostToInstagram(
     igAccountId,
     localPostId: post.id,
     instagramMediaId,
+    permalink,
   };
 }
 

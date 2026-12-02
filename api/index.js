@@ -18194,7 +18194,9 @@ function savePublishedInstagramLedger(records2) {
   fs4.writeFileSync(LEDGER_PATH2, JSON.stringify(records2, null, 2), "utf-8");
 }
 async function resolveInstagramAccountId(accessToken2) {
-  let igId = String(process.env.INSTAGRAM_ACCOUNT_ID || process.env.IG_USER_ID || "").trim();
+  let igId = String(
+    process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID || process.env.INSTAGRAM_ACCOUNT_ID || process.env.IG_USER_ID || ""
+  ).trim();
   if (!igId) {
     const { pageId } = await resolveFacebookPageId(accessToken2);
     const linkRes = await fetch(
@@ -18329,8 +18331,27 @@ async function publishPostToInstagram(post, options = {}) {
       reason: `Meta Graph API IG media container failed: ${createData?.error?.message || createRes.statusText}`
     };
   }
+  const containerId = String(createData.id);
+  for (let attempt = 0; attempt < 15; attempt++) {
+    const stRes = await fetch(
+      `${GRAPH_API_BASE2}/${encodeURIComponent(containerId)}?fields=status_code,status&access_token=${encodeURIComponent(token)}`
+    );
+    const stData = await stRes.json().catch(() => ({}));
+    const code = String(stData?.status_code || "").toUpperCase();
+    if (code === "FINISHED" || !code) break;
+    if (code === "ERROR" || code === "EXPIRED") {
+      return {
+        ok: false,
+        instagramUrl: INSTAGRAM_URL,
+        igAccountId,
+        localPostId: post.id,
+        reason: `Instagram media container failed with status_code=${code}: ${stData?.status || "unknown error"}`
+      };
+    }
+    await new Promise((r) => setTimeout(r, 2e3));
+  }
   const publishBody = new URLSearchParams({
-    creation_id: String(createData.id),
+    creation_id: containerId,
     access_token: token
   });
   const pubRes = await fetch(`${GRAPH_API_BASE2}/${encodeURIComponent(igAccountId)}/media_publish`, {
@@ -18349,12 +18370,21 @@ async function publishPostToInstagram(post, options = {}) {
     };
   }
   const instagramMediaId = String(pubData.id);
+  let permalink = INSTAGRAM_URL;
+  try {
+    const pmRes = await fetch(
+      `${GRAPH_API_BASE2}/${encodeURIComponent(instagramMediaId)}?fields=permalink&access_token=${encodeURIComponent(token)}`
+    );
+    const pmData = await pmRes.json();
+    if (pmRes.ok && pmData?.permalink) permalink = String(pmData.permalink);
+  } catch {
+  }
   ledger.push({
     local_post_id: post.id,
     date_mst: post.date_mst,
     slot_time_mst: post.slot_time_mst,
     instagram_media_id: instagramMediaId,
-    instagram_url: INSTAGRAM_URL,
+    instagram_url: permalink,
     published_at_iso: (/* @__PURE__ */ new Date()).toISOString()
   });
   savePublishedInstagramLedger(ledger);
@@ -18363,7 +18393,8 @@ async function publishPostToInstagram(post, options = {}) {
     instagramUrl: INSTAGRAM_URL,
     igAccountId,
     localPostId: post.id,
-    instagramMediaId
+    instagramMediaId,
+    permalink
   };
 }
 async function publishBatchToInstagram(batch, options = {}) {
