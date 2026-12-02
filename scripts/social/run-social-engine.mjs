@@ -20,6 +20,11 @@ import {
   publishBatchToFacebook,
   verifyFacebookPageConnection,
 } from '../../server/src/social/FacebookPublisher.ts';
+import {
+  INSTAGRAM_URL,
+  publishBatchToInstagram,
+  verifyInstagramConnection,
+} from '../../server/src/social/InstagramPublisher.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -78,11 +83,44 @@ async function main() {
     return;
   }
 
+  if (mode === '--verify-all') {
+    const [facebook, instagram] = await Promise.all([
+      verifyFacebookPageConnection(),
+      verifyInstagramConnection(),
+    ]);
+    console.log(JSON.stringify({ facebook, instagram }, null, 2));
+    if (!facebook.connected || !instagram.connected) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (mode === '--publish-all') {
+    const dryRun = args.includes('--dry-run');
+    const limitArg = args.find((a) => a.startsWith('--limit='));
+    const limit = limitArg ? parseInt(limitArg.split('=')[1], 10) : undefined;
+    const queueFile = path.join(QUEUE_DIR, `queue-${todayMst}.json`);
+    const batch = fs.existsSync(queueFile)
+      ? JSON.parse(fs.readFileSync(queueFile, 'utf-8'))
+      : ContentGenerator.generateDailyBatch(todayMst, 5);
+    if (!fs.existsSync(queueFile)) {
+      fs.writeFileSync(queueFile, JSON.stringify(batch, null, 2), 'utf-8');
+    }
+    console.log(`📢 Publishing 5-post batch (${todayMst}) to Facebook (${FACEBOOK_PAGE_URL}) & Instagram (${INSTAGRAM_URL})${dryRun ? ' [DRY RUN]' : ''}...`);
+    const fbResults = await publishBatchToFacebook(batch, { dryRun, limit });
+    const igResults = await publishBatchToInstagram(batch, { dryRun, limit });
+    console.log(JSON.stringify({ facebook: fbResults, instagram: igResults }, null, 2));
+    if (fbResults.some((r) => !r.ok) || igResults.some((r) => !r.ok)) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
   // Default: Generate and display today's 5-post daily batch
   const count = args[1] ? parseInt(args[1], 10) : 5;
   console.log('========================================================================');
   console.log(`🚀 IWG AUTONOMOUS SOCIAL MEDIA ENGINE: GENERATING ${count} POSTS FOR ${todayMst}`);
-  console.log(`Target Platforms: Facebook (${FACEBOOK_PAGE_URL}) | Instagram (Reels/Carousels) | YouTube (Shorts)`);
+  console.log(`Target Platforms: Facebook (${FACEBOOK_PAGE_URL}) | Instagram (${INSTAGRAM_URL}) | YouTube (Shorts)`);
   console.log('Direct Routing: (480) 331-9455 -> Sarah 24/7 Voice AI Receptionist');
   console.log('========================================================================\n');
 

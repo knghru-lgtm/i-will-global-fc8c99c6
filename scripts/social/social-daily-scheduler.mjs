@@ -1,0 +1,145 @@
+#!/usr/bin/env node
+/**
+ * I WILL GLOBAL INSURANCE & FINANCIAL SERVICES (IWG)
+ * 24/7 DAILY 5-POST SOCIAL MEDIA SCHEDULER (ARIZONA TIME / America/Phoenix)
+ *
+ * Publishes 5 compliance-checked posts every single day to:
+ *   - Facebook:  https://www.facebook.com/IWGIAHealthCareAgent
+ *   - Instagram: https://www.instagram.com/iwillglobal/
+ *
+ * Daily Slots (America/Phoenix MST, UTC-7 year-round):
+ *   1. 7:30 AM MST
+ *   2. 11:30 AM MST
+ *   3. 3:00 PM MST
+ *   4. 6:30 PM MST
+ *   5. 8:00 PM MST
+ *   + 11:00 PM MST Nightly Self-Optimization Loop
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ContentGenerator } from '../../server/src/social/ContentGenerator.ts';
+import { SocialOptimizationLoop } from '../../server/src/social/OptimizationLoop.ts';
+import {
+  FACEBOOK_PAGE_URL,
+  getFacebookPageAccessToken,
+  publishPostToFacebook,
+} from '../../server/src/social/FacebookPublisher.ts';
+import {
+  INSTAGRAM_URL,
+  getInstagramAccessToken,
+  publishPostToInstagram,
+} from '../../server/src/social/InstagramPublisher.ts';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const QUEUE_DIR = path.join(REPO_ROOT, 'server', 'data', 'social_queue');
+
+function hydrateEnv() {
+  for (const envPath of [path.join(REPO_ROOT, '.env'), path.join(REPO_ROOT, 'server', '.env')]) {
+    if (!fs.existsSync(envPath)) continue;
+    const raw = fs.readFileSync(envPath, 'utf-8');
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eq = trimmed.indexOf('=');
+      if (eq <= 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      let val = trimmed.slice(eq + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      if (process.env[key] === undefined) process.env[key] = val;
+    }
+  }
+}
+
+function getArizonaNowMinutes() {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Phoenix',
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+  }).formatToParts(new Date());
+  const h = Number(parts.find((p) => p.type === 'hour')?.value || 0) % 24;
+  const m = Number(parts.find((p) => p.type === 'minute')?.value || 0);
+  return h * 60 + m;
+}
+
+const SLOT_MINUTES_MST = {
+  '7:30 AM MST': 7 * 60 + 30,
+  '11:30 AM MST': 11 * 60 + 30,
+  '3:00 PM MST': 15 * 60,
+  '6:30 PM MST': 18 * 60 + 30,
+  '8:00 PM MST': 20 * 60,
+};
+
+let lastOptimizedDate = '';
+let lastMissingTokenWarnMs = 0;
+
+async function tick() {
+  hydrateEnv();
+  fs.mkdirSync(QUEUE_DIR, { recursive: true });
+
+  const todayMst = SocialOptimizationLoop.getTodayDateMst();
+  const nowMinutes = getArizonaNowMinutes();
+  const queueFile = path.join(QUEUE_DIR, `queue-${todayMst}.json`);
+
+  let batch;
+  if (fs.existsSync(queueFile)) {
+    batch = JSON.parse(fs.readFileSync(queueFile, 'utf-8'));
+  } else {
+    batch = ContentGenerator.generateDailyBatch(todayMst, 5);
+    fs.writeFileSync(queueFile, JSON.stringify(batch, null, 2), 'utf-8');
+    console.log(`[Social Scheduler] Generated 5 daily posts for ${todayMst} -> ${queueFile}`);
+  }
+
+  const hasFbToken = Boolean(getFacebookPageAccessToken());
+  const hasIgToken = Boolean(getInstagramAccessToken());
+
+  if (!hasFbToken && !hasIgToken) {
+    if (Date.now() - lastMissingTokenWarnMs > 3600_000) {
+      lastMissingTokenWarnMs = Date.now();
+      console.warn(
+        `[Social Scheduler] Waiting for FACEBOOK_PAGE_ACCESS_TOKEN in .env to publish 5x/day to ${FACEBOOK_PAGE_URL} & ${INSTAGRAM_URL}.`
+      );
+    }
+  } else {
+    for (const post of batch.posts) {
+      const slotMin = SLOT_MINUTES_MST[post.slot_time_mst] ?? 0;
+      if (nowMinutes < slotMin) continue;
+
+      if (hasFbToken) {
+        const fbRes = await publishPostToFacebook(post);
+        if (!fbRes.skipped) {
+          console.log(
+            `[Social Scheduler] Facebook (${post.slot_time_mst}): ${fbRes.ok ? `PUBLISHED ${fbRes.facebookPostId}` : `ERROR ${fbRes.reason}`}`
+          );
+        }
+      }
+      if (hasIgToken) {
+        const igRes = await publishPostToInstagram(post);
+        if (!igRes.skipped) {
+          console.log(
+            `[Social Scheduler] Instagram (${post.slot_time_mst}): ${igRes.ok ? `PUBLISHED ${igRes.instagramMediaId}` : `ERROR ${igRes.reason}`}`
+          );
+        }
+      }
+    }
+  }
+
+  // 11:00 PM MST Nightly Optimization Loop
+  if (nowMinutes >= 23 * 60 && lastOptimizedDate !== todayMst) {
+    lastOptimizedDate = todayMst;
+    SocialOptimizationLoop.executeNightlyOptimization();
+  }
+}
+
+console.log(
+  `[Social Scheduler] Started 24/7 5x/day scheduler (America/Phoenix) -> Facebook: ${FACEBOOK_PAGE_URL} | Instagram: ${INSTAGRAM_URL}`
+);
+void tick();
+setInterval(() => {
+  tick().catch((err) => console.error('[Social Scheduler Error]', err?.message || err));
+}, 5 * 60 * 1000);

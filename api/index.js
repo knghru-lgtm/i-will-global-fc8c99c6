@@ -10620,8 +10620,8 @@ import net from "node:net";
 import os from "node:os";
 import { WebSocketServer } from "ws";
 import { existsSync as existsSync7, readFileSync as readFileSync7 } from "node:fs";
-import path10 from "node:path";
-import { fileURLToPath as fileURLToPath5 } from "node:url";
+import path11 from "node:path";
+import { fileURLToPath as fileURLToPath6 } from "node:url";
 
 // server/src/routes/records.ts
 init_db();
@@ -18163,6 +18163,222 @@ async function publishBatchToFacebook(batch, options = {}) {
   return results;
 }
 
+// server/src/social/InstagramPublisher.ts
+import fs4 from "node:fs";
+import path10 from "node:path";
+import { fileURLToPath as fileURLToPath5 } from "node:url";
+var INSTAGRAM_HANDLE = "iwillglobal";
+var INSTAGRAM_URL = "https://www.instagram.com/iwillglobal/";
+var GRAPH_API_BASE2 = "https://graph.facebook.com/v21.0";
+var DEFAULT_IMAGE_URL = "https://iwillglobal.com/logo.png";
+var __dirname4 = path10.dirname(fileURLToPath5(import.meta.url));
+var REPO_ROOT4 = path10.resolve(__dirname4, "..", "..", "..");
+var LEDGER_PATH2 = path10.join(REPO_ROOT4, "server", "data", "social_queue", "published-instagram.json");
+function getInstagramAccessToken() {
+  return String(
+    process.env.INSTAGRAM_ACCESS_TOKEN || getFacebookPageAccessToken() || ""
+  ).trim();
+}
+function loadPublishedInstagramLedger() {
+  try {
+    if (fs4.existsSync(LEDGER_PATH2)) {
+      const parsed = JSON.parse(fs4.readFileSync(LEDGER_PATH2, "utf-8"));
+      return Array.isArray(parsed) ? parsed : [];
+    }
+  } catch {
+  }
+  return [];
+}
+function savePublishedInstagramLedger(records2) {
+  fs4.mkdirSync(path10.dirname(LEDGER_PATH2), { recursive: true });
+  fs4.writeFileSync(LEDGER_PATH2, JSON.stringify(records2, null, 2), "utf-8");
+}
+async function resolveInstagramAccountId(accessToken2) {
+  let igId = String(process.env.INSTAGRAM_ACCOUNT_ID || process.env.IG_USER_ID || "").trim();
+  if (!igId) {
+    const { pageId } = await resolveFacebookPageId(accessToken2);
+    const linkRes = await fetch(
+      `${GRAPH_API_BASE2}/${encodeURIComponent(pageId)}?fields=instagram_business_account{id,username}&access_token=${encodeURIComponent(accessToken2)}`
+    );
+    const linkData = await linkRes.json();
+    igId = String(linkData?.instagram_business_account?.id || "").trim();
+    if (!igId) {
+      throw new Error(
+        `No linked Instagram Business Account found on Facebook Page (${pageId}). Link @${INSTAGRAM_HANDLE} to your Facebook Page in Meta Business Suite or set INSTAGRAM_ACCOUNT_ID.`
+      );
+    }
+  }
+  const igRes = await fetch(
+    `${GRAPH_API_BASE2}/${encodeURIComponent(igId)}?fields=id,username&access_token=${encodeURIComponent(accessToken2)}`
+  );
+  const igData = await igRes.json();
+  if (!igRes.ok || !igData?.id) {
+    throw new Error(
+      `Meta Graph API failed to verify Instagram account (${INSTAGRAM_URL}): ${igData?.error?.message || igRes.statusText}`
+    );
+  }
+  const username = String(igData.username || "");
+  if (username && username.toLowerCase() !== INSTAGRAM_HANDLE.toLowerCase()) {
+    throw new Error(
+      `Refusing to post: resolved Instagram account "@${username}" does not match required account ${INSTAGRAM_URL}.`
+    );
+  }
+  return {
+    igAccountId: String(igData.id),
+    username: username || INSTAGRAM_HANDLE
+  };
+}
+async function verifyInstagramConnection() {
+  const ledger = loadPublishedInstagramLedger();
+  const token = getInstagramAccessToken();
+  if (!token) {
+    return {
+      configured: false,
+      connected: false,
+      targetInstagramUrl: INSTAGRAM_URL,
+      targetInstagramHandle: INSTAGRAM_HANDLE,
+      publishedCount: ledger.length,
+      error: "Missing INSTAGRAM_ACCESS_TOKEN / FACEBOOK_PAGE_ACCESS_TOKEN in environment."
+    };
+  }
+  try {
+    const resolved = await resolveInstagramAccountId(token);
+    return {
+      configured: true,
+      connected: true,
+      targetInstagramUrl: INSTAGRAM_URL,
+      targetInstagramHandle: INSTAGRAM_HANDLE,
+      igAccountId: resolved.igAccountId,
+      username: resolved.username,
+      publishedCount: ledger.length
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      connected: false,
+      targetInstagramUrl: INSTAGRAM_URL,
+      targetInstagramHandle: INSTAGRAM_HANDLE,
+      publishedCount: ledger.length,
+      error: err?.message || String(err)
+    };
+  }
+}
+function formatInstagramCaption(post) {
+  const caption = String(post.instagram_caption?.caption || "").trim();
+  const tags = Array.isArray(post.instagram_caption?.hashtags) ? post.instagram_caption.hashtags.filter(Boolean).join(" ") : "";
+  const combined = tags && !caption.includes(tags) ? `${caption}
+
+${tags}` : caption;
+  return combined.slice(0, 2190);
+}
+async function publishPostToInstagram(post, options = {}) {
+  const ledger = loadPublishedInstagramLedger();
+  if (!options.force) {
+    const existing = ledger.find((r) => r.local_post_id === post.id);
+    if (existing) {
+      return {
+        ok: true,
+        skipped: true,
+        instagramUrl: INSTAGRAM_URL,
+        localPostId: post.id,
+        instagramMediaId: existing.instagram_media_id,
+        reason: `Already published to ${INSTAGRAM_URL} at ${existing.published_at_iso}`
+      };
+    }
+  }
+  const token = getInstagramAccessToken();
+  if (!token) {
+    return {
+      ok: false,
+      instagramUrl: INSTAGRAM_URL,
+      localPostId: post.id,
+      reason: `Cannot publish to ${INSTAGRAM_URL}: INSTAGRAM_ACCESS_TOKEN / FACEBOOK_PAGE_ACCESS_TOKEN is not configured.`
+    };
+  }
+  const caption = formatInstagramCaption(post);
+  const imageUrl = String(
+    options.imageUrl || process.env.INSTAGRAM_DEFAULT_IMAGE_URL || DEFAULT_IMAGE_URL
+  ).trim();
+  if (options.dryRun) {
+    return {
+      ok: true,
+      skipped: true,
+      instagramUrl: INSTAGRAM_URL,
+      localPostId: post.id,
+      reason: `[DRY RUN] Ready to publish ${caption.length} chars + image (${imageUrl}) to ${INSTAGRAM_URL}`
+    };
+  }
+  const { igAccountId } = await resolveInstagramAccountId(token);
+  const containerBody = new URLSearchParams({
+    image_url: imageUrl,
+    caption,
+    access_token: token
+  });
+  const createRes = await fetch(`${GRAPH_API_BASE2}/${encodeURIComponent(igAccountId)}/media`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: containerBody.toString()
+  });
+  const createData = await createRes.json();
+  if (!createRes.ok || !createData?.id) {
+    return {
+      ok: false,
+      instagramUrl: INSTAGRAM_URL,
+      igAccountId,
+      localPostId: post.id,
+      reason: `Meta Graph API IG media container failed: ${createData?.error?.message || createRes.statusText}`
+    };
+  }
+  const publishBody = new URLSearchParams({
+    creation_id: String(createData.id),
+    access_token: token
+  });
+  const pubRes = await fetch(`${GRAPH_API_BASE2}/${encodeURIComponent(igAccountId)}/media_publish`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: publishBody.toString()
+  });
+  const pubData = await pubRes.json();
+  if (!pubRes.ok || !pubData?.id) {
+    return {
+      ok: false,
+      instagramUrl: INSTAGRAM_URL,
+      igAccountId,
+      localPostId: post.id,
+      reason: `Meta Graph API IG media publish failed: ${pubData?.error?.message || pubRes.statusText}`
+    };
+  }
+  const instagramMediaId = String(pubData.id);
+  ledger.push({
+    local_post_id: post.id,
+    date_mst: post.date_mst,
+    slot_time_mst: post.slot_time_mst,
+    instagram_media_id: instagramMediaId,
+    instagram_url: INSTAGRAM_URL,
+    published_at_iso: (/* @__PURE__ */ new Date()).toISOString()
+  });
+  savePublishedInstagramLedger(ledger);
+  return {
+    ok: true,
+    instagramUrl: INSTAGRAM_URL,
+    igAccountId,
+    localPostId: post.id,
+    instagramMediaId
+  };
+}
+async function publishBatchToInstagram(batch, options = {}) {
+  const posts = typeof options.limit === "number" && options.limit > 0 ? batch.posts.slice(0, options.limit) : batch.posts;
+  const results = [];
+  for (const post of posts) {
+    const res = await publishPostToInstagram(post, options);
+    results.push(res);
+    if (!res.ok && res.reason?.includes("is not configured")) {
+      break;
+    }
+  }
+  return results;
+}
+
 // server/src/routes/webhooksMetaSocial.ts
 var metaSocialWebhook = Router9();
 var META_VERIFY_TOKEN = process.env.META_WEBHOOK_VERIFY_TOKEN || "iwg_meta_social_verify_secret_2026";
@@ -18281,6 +18497,44 @@ async function processDirectMessageEvent(msg, platform) {
     crm_tracking_tag: `${platform.toUpperCase()}_DM`
   }, platform);
 }
+metaSocialWebhook.get("/meta-social/status", async (_req, res) => {
+  const todayMst = SocialOptimizationLoop.getTodayDateMst();
+  const [facebook, instagram] = await Promise.all([
+    verifyFacebookPageConnection(),
+    verifyInstagramConnection()
+  ]);
+  const fbToday = loadPublishedLedger().filter((r) => r.date_mst === todayMst).length;
+  const igToday = loadPublishedInstagramLedger().filter((r) => r.date_mst === todayMst).length;
+  return res.json({
+    dateMst: todayMst,
+    dailyTargetPerPlatform: 5,
+    facebook: { ...facebook, publishedToday: fbToday },
+    instagram: { ...instagram, publishedToday: igToday }
+  });
+});
+metaSocialWebhook.post("/meta-social/publish-all", async (req, res) => {
+  const expectedToken = process.env.GV_BRIDGE_TOKEN || "iwg-sarah-cloud-bridge-v10-9455";
+  const provided = String(req.headers["x-iwg-bridge-token"] || "");
+  if (!provided || provided !== expectedToken) {
+    return res.status(401).json({ error: "Unauthorized: missing or invalid x-iwg-bridge-token" });
+  }
+  const todayMst = SocialOptimizationLoop.getTodayDateMst();
+  const count = Number(req.body?.count || 5);
+  const limit = req.body?.limit ? Number(req.body.limit) : void 0;
+  const dryRun = Boolean(req.body?.dryRun);
+  const batch = ContentGenerator.generateDailyBatch(todayMst, count);
+  const [facebook, instagram] = await Promise.all([
+    publishBatchToFacebook(batch, { dryRun, limit }),
+    publishBatchToInstagram(batch, { dryRun, limit })
+  ]);
+  return res.json({
+    ok: facebook.every((r) => r.ok) && instagram.every((r) => r.ok),
+    dateMst: todayMst,
+    targets: { facebook: FACEBOOK_PAGE_URL, instagram: INSTAGRAM_URL },
+    facebook,
+    instagram
+  });
+});
 metaSocialWebhook.get("/meta-social/facebook-status", async (_req, res) => {
   const status = await verifyFacebookPageConnection();
   return res.json(status);
@@ -18308,7 +18562,7 @@ metaSocialWebhook.post("/meta-social/publish-facebook", async (req, res) => {
 // server/src/index.ts
 init_realtime();
 init_sarahVoiceService();
-var GV_LOGIN_TOKEN_FILE = path10.join(repoRoot, "server", "data", "gv-login-token.txt");
+var GV_LOGIN_TOKEN_FILE = path11.join(repoRoot, "server", "data", "gv-login-token.txt");
 function getGvVncPort() {
   const n = Number(process.env.GV_VNC_PORT || 6080);
   return Number.isFinite(n) && n > 0 ? n : 6080;
@@ -18538,9 +18792,9 @@ function createApp() {
   const buildLiveWatchdogPayload = async () => {
     const gv = await getGvWatchdogStatus();
     const tmpDir = process.platform === "win32" ? os.tmpdir() : "/tmp";
-    const callStatePath = path10.join(tmpDir, "sarah-call-state.json");
-    const missedPngPath = path10.join(tmpDir, "missed-call-debug.png");
-    const liveStatusPngPath = path10.join(tmpDir, "gv-live-status.png");
+    const callStatePath = path11.join(tmpDir, "sarah-call-state.json");
+    const missedPngPath = path11.join(tmpDir, "missed-call-debug.png");
+    const liveStatusPngPath = path11.join(tmpDir, "gv-live-status.png");
     let liveCallState = { status: "IDLE" };
     if (existsSync7(callStatePath)) {
       try {
@@ -18555,7 +18809,7 @@ function createApp() {
       missedCallDebugScreenshot: existsSync7(missedPngPath) ? missedPngPath : null,
       liveStatusScreenshot: existsSync7(liveStatusPngPath) ? liveStatusPngPath : null
     };
-    const reportPath = path10.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
+    const reportPath = path11.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
     if (existsSync7(reportPath)) {
       try {
         const parsed = JSON.parse(readFileSync7(reportPath, "utf8"));
@@ -18668,7 +18922,7 @@ function createApp() {
   app.use("/api/public", publicSocialRouter);
   app.use("/webhooks", metaSocialWebhook);
   app.use("/api/webhooks", metaSocialWebhook);
-  const widgetDir = path10.join(repoRoot, "server", "public");
+  const widgetDir = path11.join(repoRoot, "server", "public");
   if (existsSync7(widgetDir)) {
     app.use("/widget", express.static(widgetDir, { maxAge: "1h" }));
   }
@@ -18683,12 +18937,12 @@ function createApp() {
   app.use("/api/sarah", sarahAuth);
   app.use("/api/social", socialRouter);
   app.use("/api", api);
-  const dist = path10.join(repoRoot, "client", "dist");
-  const clientPublic = path10.join(repoRoot, "client", "public");
+  const dist = path11.join(repoRoot, "client", "dist");
+  const clientPublic = path11.join(repoRoot, "client", "public");
   app.use(
     express.static(dist, {
       setHeaders(res, filePath) {
-        if (filePath.includes(`${path10.sep}assets${path10.sep}`)) {
+        if (filePath.includes(`${path11.sep}assets${path11.sep}`)) {
           res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
         } else if (filePath.endsWith("index.html")) {
           res.setHeader("Cache-Control", "no-cache");
@@ -18706,7 +18960,7 @@ function createApp() {
   }
   app.use((req, res, next) => {
     if (req.path.startsWith("/api")) return next();
-    const indexHtml = path10.join(dist, "index.html");
+    const indexHtml = path11.join(dist, "index.html");
     if (!existsSync7(indexHtml)) return next();
     res.setHeader("Cache-Control", "no-cache");
     res.sendFile("index.html", { root: dist });
@@ -18798,9 +19052,9 @@ function attachSarahWebSocket(server) {
   });
   return wss;
 }
-var entryFile = path10.resolve(fileURLToPath5(import.meta.url)).toLowerCase();
-var argvFile = process.argv[1] ? path10.resolve(process.argv[1]).toLowerCase() : "";
-var pm2ExecFile = process.env.pm_exec_path ? path10.resolve(process.env.pm_exec_path).toLowerCase() : "";
+var entryFile = path11.resolve(fileURLToPath6(import.meta.url)).toLowerCase();
+var argvFile = process.argv[1] ? path11.resolve(process.argv[1]).toLowerCase() : "";
+var pm2ExecFile = process.env.pm_exec_path ? path11.resolve(process.env.pm_exec_path).toLowerCase() : "";
 var isMain2 = process.env.NODE_ENV !== "test" && (entryFile === argvFile || entryFile === pm2ExecFile || argvFile.includes("processcontainer"));
 if (isMain2) {
   const app = createApp();

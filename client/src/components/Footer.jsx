@@ -31,6 +31,9 @@ const Footer = () => {
           <a href="https://www.facebook.com/IWGIAHealthCareAgent" target="_blank" rel="noopener noreferrer">
             Facebook (@IWGIAHealthCareAgent) ↗
           </a>
+          <a href="https://www.instagram.com/iwillglobal/" target="_blank" rel="noopener noreferrer">
+            Instagram (@iwillglobal) ↗
+          </a>
           <Link to="/services">Other Offerings</Link>
         </div>
 

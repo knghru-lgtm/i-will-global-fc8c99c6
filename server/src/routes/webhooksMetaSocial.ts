@@ -18,9 +18,16 @@ import { ContentGenerator } from '../social/ContentGenerator.ts';
 import { SocialOptimizationLoop } from '../social/OptimizationLoop.ts';
 import {
   FACEBOOK_PAGE_URL,
+  loadPublishedLedger,
   publishBatchToFacebook,
   verifyFacebookPageConnection,
 } from '../social/FacebookPublisher.ts';
+import {
+  INSTAGRAM_URL,
+  loadPublishedInstagramLedger,
+  publishBatchToInstagram,
+  verifyInstagramConnection,
+} from '../social/InstagramPublisher.ts';
 
 export const metaSocialWebhook = Router();
 
@@ -179,6 +186,54 @@ export async function processDirectMessageEvent(msg: any, platform: string) {
     crm_tracking_tag: `${platform.toUpperCase()}_DM`,
   }, platform);
 }
+
+/**
+ * GET /webhooks/meta-social/status
+ * Full daily posting verification for Facebook (IWGIAHealthCareAgent) & Instagram (@iwillglobal).
+ */
+metaSocialWebhook.get('/meta-social/status', async (_req: Request, res: Response) => {
+  const todayMst = SocialOptimizationLoop.getTodayDateMst();
+  const [facebook, instagram] = await Promise.all([
+    verifyFacebookPageConnection(),
+    verifyInstagramConnection(),
+  ]);
+  const fbToday = loadPublishedLedger().filter((r) => r.date_mst === todayMst).length;
+  const igToday = loadPublishedInstagramLedger().filter((r) => r.date_mst === todayMst).length;
+  return res.json({
+    dateMst: todayMst,
+    dailyTargetPerPlatform: 5,
+    facebook: { ...facebook, publishedToday: fbToday },
+    instagram: { ...instagram, publishedToday: igToday },
+  });
+});
+
+/**
+ * POST /webhooks/meta-social/publish-all
+ * Publishes today's 5-post batch to BOTH Facebook (IWGIAHealthCareAgent) & Instagram (@iwillglobal).
+ */
+metaSocialWebhook.post('/meta-social/publish-all', async (req: Request, res: Response) => {
+  const expectedToken = process.env.GV_BRIDGE_TOKEN || 'iwg-sarah-cloud-bridge-v10-9455';
+  const provided = String(req.headers['x-iwg-bridge-token'] || '');
+  if (!provided || provided !== expectedToken) {
+    return res.status(401).json({ error: 'Unauthorized: missing or invalid x-iwg-bridge-token' });
+  }
+  const todayMst = SocialOptimizationLoop.getTodayDateMst();
+  const count = Number(req.body?.count || 5);
+  const limit = req.body?.limit ? Number(req.body.limit) : undefined;
+  const dryRun = Boolean(req.body?.dryRun);
+  const batch = ContentGenerator.generateDailyBatch(todayMst, count);
+  const [facebook, instagram] = await Promise.all([
+    publishBatchToFacebook(batch, { dryRun, limit }),
+    publishBatchToInstagram(batch, { dryRun, limit }),
+  ]);
+  return res.json({
+    ok: facebook.every((r) => r.ok) && instagram.every((r) => r.ok),
+    dateMst: todayMst,
+    targets: { facebook: FACEBOOK_PAGE_URL, instagram: INSTAGRAM_URL },
+    facebook,
+    instagram,
+  });
+});
 
 /**
  * GET /webhooks/meta-social/facebook-status
