@@ -172,14 +172,30 @@ export async function launchSarahExclusiveBrowser(): Promise<{
   const existingPages = await browser.pages();
   const primaryPage = existingPages.length > 0 ? existingPages[0] : await browser.newPage();
 
-  try {
-    const cdp = await primaryPage.target().createCDPSession();
-    await cdp.send('Browser.grantPermissions', {
-      origin: 'https://voice.google.com',
-      permissions: ['audioCapture', 'notifications', 'wakeLockScreen'],
-    });
-    await cdp.send('Page.setWebLifecycleState', { state: 'active' });
-  } catch {}
+  let cdpActiveFocusPinned = false;
+  let primaryCdp: any = null;
+  const applyCdpForegroundPinning = async () => {
+    try {
+      if (!primaryCdp) {
+        primaryCdp = await primaryPage.createCDPSession();
+      }
+      await primaryCdp.send('Browser.grantPermissions', {
+        origin: 'https://voice.google.com',
+        permissions: ['audioCapture', 'notifications', 'wakeLockScreen'],
+      }).catch(() => {});
+      await primaryCdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+      await primaryCdp.send('Page.setWebLifecycleState', { state: 'active' });
+      cdpActiveFocusPinned = true;
+    } catch {
+      primaryCdp = null;
+    }
+  };
+  await applyCdpForegroundPinning();
+  primaryPage.on('framenavigated', (frame: any) => {
+    if (frame === primaryPage.mainFrame()) {
+      void applyCdpForegroundPinning();
+    }
+  });
 
   await lockBrowserToSarahOnly(browser, primaryPage);
   setInterval(() => enforceExclusiveSarahCallOwnership().catch(() => {}), 10000);
@@ -430,10 +446,10 @@ export async function launchSarahExclusiveBrowser(): Promise<{
     }).catch(() => {});
   }, 6000);
 
-  // Expose internal /health/live heartbeat endpoint on 127.0.0.1:4098 for out-of-process sarah-guardian
+  // Expose internal /health/live & /health/deep heartbeat endpoints on 127.0.0.1:4098 for iwg-overlord
   const liveHealthPort = Number(process.env.SARAH_LIVE_HEALTH_PORT || 4098);
   const liveHealthServer = http.createServer(async (req, res) => {
-    if (req.url !== '/health/live') {
+    if (req.url !== '/health/live' && req.url !== '/health/deep') {
       res.writeHead(404, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: false, error: 'Not found' }));
       return;
@@ -447,6 +463,7 @@ export async function launchSarahExclusiveBrowser(): Promise<{
           visibilityState: document.visibilityState,
           webLockActive: Boolean((window as any).__SARAH_WEBLOCK_ACTIVE__),
           hasSilentAudio: Boolean((window as any).__SARAH_SILENT_AUDIO_CTX__),
+          callCatcherActive: Boolean((window as any).__sarahCallCatcherActive),
           antiHangupGuard: (window as any).__SARAH_ANTI_HANGUP_GUARD__ || 'INACTIVE',
         })),
         new Promise((_, reject) => setTimeout(() => reject(new Error('page.evaluate timeout (10000ms)')), 10000)),
@@ -458,6 +475,9 @@ export async function launchSarahExclusiveBrowser(): Promise<{
         !pageProbe.url.includes('accounts.google.com') &&
         !pageProbe.url.includes('/about');
 
+      const geminiKeyReady = Boolean(
+        process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || process.env.GOOGLE_API_KEY
+      );
       const ok = Boolean(isLoggedIn && pageProbe?.readyState === 'complete');
       res.writeHead(ok ? 200 : 503, { 'Content-Type': 'application/json' });
       res.end(
@@ -466,6 +486,9 @@ export async function launchSarahExclusiveBrowser(): Promise<{
           voiceProfile: VOICE_PROFILE,
           line: '+14803319455',
           isLoggedIn,
+          cdpActiveFocus: cdpActiveFocusPinned,
+          geminiKeyReady,
+          callCatcherActive: Boolean(pageProbe?.callCatcherActive),
           page: pageProbe,
           activeCallInProgress: state.activeCallInProgress,
           totalCallsAnswered: state.totalCallsAnswered,

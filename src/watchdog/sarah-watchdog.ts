@@ -356,6 +356,7 @@ const ANTI_HANGUP_DOM_GUARD_SCRIPT = `
   }
   window.__SARAH_ANTI_HANGUP_INSTALLED__ = true;
   window.__SARAH_ANTI_HANGUP_GUARD__ = 'ACTIVE';
+  window.__sarahCallCatcherActive = true;
   window.__SARAH_BLOCKED_HANGUPS__ = 0;
   window.__SARAH_ANSWER_LOCK__ = false;
 
@@ -517,7 +518,7 @@ const ANTI_HANGUP_DOM_GUARD_SCRIPT = `
     ringObserver.observe(document.body || document.documentElement, { childList: true, subtree: true });
   } catch {}
 
-  setInterval(scanDomForIncomingAnswer, 150);
+  setInterval(scanDomForIncomingAnswer, 120);
 })();
 `;
 
@@ -1615,7 +1616,7 @@ Respond ONLY with valid JSON matching this schema:
 
   try {
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${encodeURIComponent(apiKey)}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
