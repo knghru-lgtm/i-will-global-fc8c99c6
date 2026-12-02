@@ -14,6 +14,13 @@ import type { Request, Response } from 'express';
 import { insert, q } from '../db/index.ts';
 import { createGoogleTask } from '../services/googleWorkspace.ts';
 import { OFFICIAL_IWG_PHONE } from '../social/compliance.ts';
+import { ContentGenerator } from '../social/ContentGenerator.ts';
+import { SocialOptimizationLoop } from '../social/OptimizationLoop.ts';
+import {
+  FACEBOOK_PAGE_URL,
+  publishBatchToFacebook,
+  verifyFacebookPageConnection,
+} from '../social/FacebookPublisher.ts';
 
 export const metaSocialWebhook = Router();
 
@@ -172,3 +179,37 @@ export async function processDirectMessageEvent(msg: any, platform: string) {
     crm_tracking_tag: `${platform.toUpperCase()}_DM`,
   }, platform);
 }
+
+/**
+ * GET /webhooks/meta-social/facebook-status
+ * Verifies Facebook Page publishing target (https://www.facebook.com/IWGIAHealthCareAgent) & token status.
+ */
+metaSocialWebhook.get('/meta-social/facebook-status', async (_req: Request, res: Response) => {
+  const status = await verifyFacebookPageConnection();
+  return res.json(status);
+});
+
+/**
+ * POST /webhooks/meta-social/publish-facebook
+ * Publishes today's generated social batch to https://www.facebook.com/IWGIAHealthCareAgent.
+ * Requires x-iwg-bridge-token header matching GV_BRIDGE_TOKEN.
+ */
+metaSocialWebhook.post('/meta-social/publish-facebook', async (req: Request, res: Response) => {
+  const expectedToken = process.env.GV_BRIDGE_TOKEN || 'iwg-sarah-cloud-bridge-v10-9455';
+  const provided = String(req.headers['x-iwg-bridge-token'] || '');
+  if (!provided || provided !== expectedToken) {
+    return res.status(401).json({ error: 'Unauthorized: missing or invalid x-iwg-bridge-token' });
+  }
+  const todayMst = SocialOptimizationLoop.getTodayDateMst();
+  const count = Number(req.body?.count || 5);
+  const limit = req.body?.limit ? Number(req.body.limit) : undefined;
+  const dryRun = Boolean(req.body?.dryRun);
+  const batch = ContentGenerator.generateDailyBatch(todayMst, count);
+  const results = await publishBatchToFacebook(batch, { dryRun, limit });
+  return res.json({
+    ok: results.every((r) => r.ok),
+    targetPageUrl: FACEBOOK_PAGE_URL,
+    dateMst: todayMst,
+    results,
+  });
+});

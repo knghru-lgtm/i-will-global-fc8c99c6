@@ -4,6 +4,8 @@
  * MASTER AUTONOMOUS SOCIAL MEDIA CLI RUNNER
  * Usage:
  *   node scripts/social/run-social-engine.mjs --generate [count]
+ *   node scripts/social/run-social-engine.mjs --publish-facebook [--dry-run] [--limit=1]
+ *   node scripts/social/run-social-engine.mjs --verify-facebook
  *   node scripts/social/run-social-engine.mjs --optimize
  *   node scripts/social/run-social-engine.mjs --audit
  */
@@ -13,6 +15,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ContentGenerator } from '../../server/src/social/ContentGenerator.ts';
 import { SocialOptimizationLoop } from '../../server/src/social/OptimizationLoop.ts';
+import {
+  FACEBOOK_PAGE_URL,
+  publishBatchToFacebook,
+  verifyFacebookPageConnection,
+} from '../../server/src/social/FacebookPublisher.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -42,11 +49,40 @@ async function main() {
     return;
   }
 
+  if (mode === '--verify-facebook') {
+    const status = await verifyFacebookPageConnection();
+    console.log(JSON.stringify(status, null, 2));
+    if (!status.connected) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (mode === '--publish-facebook') {
+    const dryRun = args.includes('--dry-run');
+    const limitArg = args.find((a) => a.startsWith('--limit='));
+    const limit = limitArg ? parseInt(limitArg.split('=')[1], 10) : undefined;
+    const queueFile = path.join(QUEUE_DIR, `queue-${todayMst}.json`);
+    const batch = fs.existsSync(queueFile)
+      ? JSON.parse(fs.readFileSync(queueFile, 'utf-8'))
+      : ContentGenerator.generateDailyBatch(todayMst, 5);
+    if (!fs.existsSync(queueFile)) {
+      fs.writeFileSync(queueFile, JSON.stringify(batch, null, 2), 'utf-8');
+    }
+    console.log(`📢 Publishing IWG social batch (${todayMst}) to ${FACEBOOK_PAGE_URL}${dryRun ? ' [DRY RUN]' : ''}...`);
+    const results = await publishBatchToFacebook(batch, { dryRun, limit });
+    console.log(JSON.stringify({ targetPageUrl: FACEBOOK_PAGE_URL, results }, null, 2));
+    if (results.some((r) => !r.ok)) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
   // Default: Generate and display today's 5-post daily batch
   const count = args[1] ? parseInt(args[1], 10) : 5;
   console.log('========================================================================');
   console.log(`🚀 IWG AUTONOMOUS SOCIAL MEDIA ENGINE: GENERATING ${count} POSTS FOR ${todayMst}`);
-  console.log('Target Platforms: Facebook (Feed/Reels) | Instagram (Reels/Carousels) | YouTube (Shorts)');
+  console.log(`Target Platforms: Facebook (${FACEBOOK_PAGE_URL}) | Instagram (Reels/Carousels) | YouTube (Shorts)`);
   console.log('Direct Routing: (480) 331-9455 -> Sarah 24/7 Voice AI Receptionist');
   console.log('========================================================================\n');
 

@@ -10620,8 +10620,8 @@ import net from "node:net";
 import os from "node:os";
 import { WebSocketServer } from "ws";
 import { existsSync as existsSync7, readFileSync as readFileSync7 } from "node:fs";
-import path9 from "node:path";
-import { fileURLToPath as fileURLToPath4 } from "node:url";
+import path10 from "node:path";
+import { fileURLToPath as fileURLToPath5 } from "node:url";
 
 // server/src/routes/records.ts
 init_db();
@@ -17957,6 +17957,213 @@ socialRouter.post("/optimize", (_req, res) => {
 init_db();
 init_googleWorkspace();
 import { Router as Router9 } from "express";
+
+// server/src/social/FacebookPublisher.ts
+import fs3 from "node:fs";
+import path9 from "node:path";
+import { fileURLToPath as fileURLToPath4 } from "node:url";
+var FACEBOOK_PAGE_HANDLE = "IWGIAHealthCareAgent";
+var FACEBOOK_PAGE_URL = "https://www.facebook.com/IWGIAHealthCareAgent";
+var GRAPH_API_BASE = "https://graph.facebook.com/v21.0";
+var __dirname3 = path9.dirname(fileURLToPath4(import.meta.url));
+var REPO_ROOT3 = path9.resolve(__dirname3, "..", "..", "..");
+var LEDGER_PATH = path9.join(REPO_ROOT3, "server", "data", "social_queue", "published-facebook.json");
+function getFacebookPageAccessToken() {
+  return String(
+    process.env.FACEBOOK_PAGE_ACCESS_TOKEN || process.env.META_PAGE_ACCESS_TOKEN || ""
+  ).trim();
+}
+function loadPublishedLedger() {
+  try {
+    if (fs3.existsSync(LEDGER_PATH)) {
+      const parsed = JSON.parse(fs3.readFileSync(LEDGER_PATH, "utf-8"));
+      return Array.isArray(parsed) ? parsed : [];
+    }
+  } catch {
+  }
+  return [];
+}
+function savePublishedLedger(records2) {
+  fs3.mkdirSync(path9.dirname(LEDGER_PATH), { recursive: true });
+  fs3.writeFileSync(LEDGER_PATH, JSON.stringify(records2, null, 2), "utf-8");
+}
+async function resolveFacebookPageId(accessToken2) {
+  const explicitId = String(process.env.FACEBOOK_PAGE_ID || process.env.META_PAGE_ID || "").trim();
+  const targetLookup = explicitId || FACEBOOK_PAGE_HANDLE;
+  const url = `${GRAPH_API_BASE}/${encodeURIComponent(targetLookup)}?fields=id,name,link,username&access_token=${encodeURIComponent(accessToken2)}`;
+  const res = await fetch(url);
+  const data = await res.json();
+  if (!res.ok || !data?.id) {
+    throw new Error(
+      `Meta Graph API failed to resolve Facebook Page (${FACEBOOK_PAGE_URL}): ${data?.error?.message || res.statusText}`
+    );
+  }
+  const pageLink = String(data.link || FACEBOOK_PAGE_URL);
+  const username = String(data.username || "");
+  if (username && username.toLowerCase() !== FACEBOOK_PAGE_HANDLE.toLowerCase() && !pageLink.toLowerCase().includes(FACEBOOK_PAGE_HANDLE.toLowerCase())) {
+    throw new Error(
+      `Refusing to post: resolved Facebook Page "${data.name}" (${pageLink}) does not match required Page ${FACEBOOK_PAGE_URL}.`
+    );
+  }
+  return {
+    pageId: String(data.id),
+    pageName: String(data.name || FACEBOOK_PAGE_HANDLE),
+    pageLink
+  };
+}
+async function verifyFacebookPageConnection() {
+  const ledger = loadPublishedLedger();
+  const token = getFacebookPageAccessToken();
+  if (!token) {
+    return {
+      configured: false,
+      connected: false,
+      targetPageUrl: FACEBOOK_PAGE_URL,
+      targetPageHandle: FACEBOOK_PAGE_HANDLE,
+      publishedCount: ledger.length,
+      error: "Missing FACEBOOK_PAGE_ACCESS_TOKEN (or META_PAGE_ACCESS_TOKEN) in environment."
+    };
+  }
+  try {
+    const resolved = await resolveFacebookPageId(token);
+    return {
+      configured: true,
+      connected: true,
+      targetPageUrl: FACEBOOK_PAGE_URL,
+      targetPageHandle: FACEBOOK_PAGE_HANDLE,
+      pageId: resolved.pageId,
+      pageName: resolved.pageName,
+      publishedCount: ledger.length
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      connected: false,
+      targetPageUrl: FACEBOOK_PAGE_URL,
+      targetPageHandle: FACEBOOK_PAGE_HANDLE,
+      publishedCount: ledger.length,
+      error: err?.message || String(err)
+    };
+  }
+}
+function formatFacebookMessage(post) {
+  const story = String(post.facebook_copy?.story_copy || "").trim();
+  const cta = String(post.facebook_copy?.phone_cta || "").trim();
+  if (cta && !story.includes(cta)) {
+    return `${story}
+
+${cta}`;
+  }
+  return story;
+}
+async function publishPostToFacebook(post, options = {}) {
+  const ledger = loadPublishedLedger();
+  if (!options.force) {
+    const existing = ledger.find((r) => r.local_post_id === post.id);
+    if (existing) {
+      return {
+        ok: true,
+        skipped: true,
+        pageUrl: FACEBOOK_PAGE_URL,
+        localPostId: post.id,
+        facebookPostId: existing.facebook_post_id,
+        reason: `Already published to ${FACEBOOK_PAGE_URL} at ${existing.published_at_iso}`
+      };
+    }
+  }
+  const token = getFacebookPageAccessToken();
+  if (!token) {
+    return {
+      ok: false,
+      pageUrl: FACEBOOK_PAGE_URL,
+      localPostId: post.id,
+      reason: `Cannot publish to ${FACEBOOK_PAGE_URL}: FACEBOOK_PAGE_ACCESS_TOKEN is not configured.`
+    };
+  }
+  const message = formatFacebookMessage(post);
+  if (options.dryRun) {
+    return {
+      ok: true,
+      skipped: true,
+      pageUrl: FACEBOOK_PAGE_URL,
+      localPostId: post.id,
+      reason: `[DRY RUN] Ready to publish ${message.length} chars to ${FACEBOOK_PAGE_URL}`
+    };
+  }
+  const { pageId } = await resolveFacebookPageId(token);
+  const feedBody = new URLSearchParams({
+    message,
+    access_token: token
+  });
+  const postRes = await fetch(`${GRAPH_API_BASE}/${encodeURIComponent(pageId)}/feed`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: feedBody.toString()
+  });
+  const postData = await postRes.json();
+  if (!postRes.ok || !postData?.id) {
+    return {
+      ok: false,
+      pageUrl: FACEBOOK_PAGE_URL,
+      pageId,
+      localPostId: post.id,
+      reason: `Meta Graph API feed publish failed: ${postData?.error?.message || postRes.statusText}`
+    };
+  }
+  const facebookPostId = String(postData.id);
+  let facebookCommentId = null;
+  const firstComment = String(post.facebook_copy?.first_comment_link || "").trim();
+  if (firstComment) {
+    try {
+      const commentBody = new URLSearchParams({
+        message: firstComment,
+        access_token: token
+      });
+      const cRes = await fetch(`${GRAPH_API_BASE}/${encodeURIComponent(facebookPostId)}/comments`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: commentBody.toString()
+      });
+      const cData = await cRes.json();
+      if (cRes.ok && cData?.id) {
+        facebookCommentId = String(cData.id);
+      }
+    } catch {
+    }
+  }
+  ledger.push({
+    local_post_id: post.id,
+    date_mst: post.date_mst,
+    slot_time_mst: post.slot_time_mst,
+    facebook_post_id: facebookPostId,
+    facebook_comment_id: facebookCommentId,
+    facebook_page_url: FACEBOOK_PAGE_URL,
+    published_at_iso: (/* @__PURE__ */ new Date()).toISOString()
+  });
+  savePublishedLedger(ledger);
+  return {
+    ok: true,
+    pageUrl: FACEBOOK_PAGE_URL,
+    pageId,
+    localPostId: post.id,
+    facebookPostId,
+    facebookCommentId
+  };
+}
+async function publishBatchToFacebook(batch, options = {}) {
+  const posts = typeof options.limit === "number" && options.limit > 0 ? batch.posts.slice(0, options.limit) : batch.posts;
+  const results = [];
+  for (const post of posts) {
+    const res = await publishPostToFacebook(post, options);
+    results.push(res);
+    if (!res.ok && res.reason?.includes("FACEBOOK_PAGE_ACCESS_TOKEN is not configured")) {
+      break;
+    }
+  }
+  return results;
+}
+
+// server/src/routes/webhooksMetaSocial.ts
 var metaSocialWebhook = Router9();
 var META_VERIFY_TOKEN = process.env.META_WEBHOOK_VERIFY_TOKEN || "iwg_meta_social_verify_secret_2026";
 var TRIGGER_KEYWORDS = [
@@ -18074,11 +18281,34 @@ async function processDirectMessageEvent(msg, platform) {
     crm_tracking_tag: `${platform.toUpperCase()}_DM`
   }, platform);
 }
+metaSocialWebhook.get("/meta-social/facebook-status", async (_req, res) => {
+  const status = await verifyFacebookPageConnection();
+  return res.json(status);
+});
+metaSocialWebhook.post("/meta-social/publish-facebook", async (req, res) => {
+  const expectedToken = process.env.GV_BRIDGE_TOKEN || "iwg-sarah-cloud-bridge-v10-9455";
+  const provided = String(req.headers["x-iwg-bridge-token"] || "");
+  if (!provided || provided !== expectedToken) {
+    return res.status(401).json({ error: "Unauthorized: missing or invalid x-iwg-bridge-token" });
+  }
+  const todayMst = SocialOptimizationLoop.getTodayDateMst();
+  const count = Number(req.body?.count || 5);
+  const limit = req.body?.limit ? Number(req.body.limit) : void 0;
+  const dryRun = Boolean(req.body?.dryRun);
+  const batch = ContentGenerator.generateDailyBatch(todayMst, count);
+  const results = await publishBatchToFacebook(batch, { dryRun, limit });
+  return res.json({
+    ok: results.every((r) => r.ok),
+    targetPageUrl: FACEBOOK_PAGE_URL,
+    dateMst: todayMst,
+    results
+  });
+});
 
 // server/src/index.ts
 init_realtime();
 init_sarahVoiceService();
-var GV_LOGIN_TOKEN_FILE = path9.join(repoRoot, "server", "data", "gv-login-token.txt");
+var GV_LOGIN_TOKEN_FILE = path10.join(repoRoot, "server", "data", "gv-login-token.txt");
 function getGvVncPort() {
   const n = Number(process.env.GV_VNC_PORT || 6080);
   return Number.isFinite(n) && n > 0 ? n : 6080;
@@ -18308,9 +18538,9 @@ function createApp() {
   const buildLiveWatchdogPayload = async () => {
     const gv = await getGvWatchdogStatus();
     const tmpDir = process.platform === "win32" ? os.tmpdir() : "/tmp";
-    const callStatePath = path9.join(tmpDir, "sarah-call-state.json");
-    const missedPngPath = path9.join(tmpDir, "missed-call-debug.png");
-    const liveStatusPngPath = path9.join(tmpDir, "gv-live-status.png");
+    const callStatePath = path10.join(tmpDir, "sarah-call-state.json");
+    const missedPngPath = path10.join(tmpDir, "missed-call-debug.png");
+    const liveStatusPngPath = path10.join(tmpDir, "gv-live-status.png");
     let liveCallState = { status: "IDLE" };
     if (existsSync7(callStatePath)) {
       try {
@@ -18325,7 +18555,7 @@ function createApp() {
       missedCallDebugScreenshot: existsSync7(missedPngPath) ? missedPngPath : null,
       liveStatusScreenshot: existsSync7(liveStatusPngPath) ? liveStatusPngPath : null
     };
-    const reportPath = path9.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
+    const reportPath = path10.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
     if (existsSync7(reportPath)) {
       try {
         const parsed = JSON.parse(readFileSync7(reportPath, "utf8"));
@@ -18438,7 +18668,7 @@ function createApp() {
   app.use("/api/public", publicSocialRouter);
   app.use("/webhooks", metaSocialWebhook);
   app.use("/api/webhooks", metaSocialWebhook);
-  const widgetDir = path9.join(repoRoot, "server", "public");
+  const widgetDir = path10.join(repoRoot, "server", "public");
   if (existsSync7(widgetDir)) {
     app.use("/widget", express.static(widgetDir, { maxAge: "1h" }));
   }
@@ -18453,12 +18683,12 @@ function createApp() {
   app.use("/api/sarah", sarahAuth);
   app.use("/api/social", socialRouter);
   app.use("/api", api);
-  const dist = path9.join(repoRoot, "client", "dist");
-  const clientPublic = path9.join(repoRoot, "client", "public");
+  const dist = path10.join(repoRoot, "client", "dist");
+  const clientPublic = path10.join(repoRoot, "client", "public");
   app.use(
     express.static(dist, {
       setHeaders(res, filePath) {
-        if (filePath.includes(`${path9.sep}assets${path9.sep}`)) {
+        if (filePath.includes(`${path10.sep}assets${path10.sep}`)) {
           res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
         } else if (filePath.endsWith("index.html")) {
           res.setHeader("Cache-Control", "no-cache");
@@ -18476,7 +18706,7 @@ function createApp() {
   }
   app.use((req, res, next) => {
     if (req.path.startsWith("/api")) return next();
-    const indexHtml = path9.join(dist, "index.html");
+    const indexHtml = path10.join(dist, "index.html");
     if (!existsSync7(indexHtml)) return next();
     res.setHeader("Cache-Control", "no-cache");
     res.sendFile("index.html", { root: dist });
@@ -18568,9 +18798,9 @@ function attachSarahWebSocket(server) {
   });
   return wss;
 }
-var entryFile = path9.resolve(fileURLToPath4(import.meta.url)).toLowerCase();
-var argvFile = process.argv[1] ? path9.resolve(process.argv[1]).toLowerCase() : "";
-var pm2ExecFile = process.env.pm_exec_path ? path9.resolve(process.env.pm_exec_path).toLowerCase() : "";
+var entryFile = path10.resolve(fileURLToPath5(import.meta.url)).toLowerCase();
+var argvFile = process.argv[1] ? path10.resolve(process.argv[1]).toLowerCase() : "";
+var pm2ExecFile = process.env.pm_exec_path ? path10.resolve(process.env.pm_exec_path).toLowerCase() : "";
 var isMain2 = process.env.NODE_ENV !== "test" && (entryFile === argvFile || entryFile === pm2ExecFile || argvFile.includes("processcontainer"));
 if (isMain2) {
   const app = createApp();

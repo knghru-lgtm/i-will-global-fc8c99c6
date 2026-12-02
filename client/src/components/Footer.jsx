@@ -28,6 +28,9 @@ const Footer = () => {
           <a href="https://wellcare.isf.io/purl/IWillGlobal" target="_blank" rel="noopener noreferrer">
             Shop Wellcare Medicare Plans ↗
           </a>
+          <a href="https://www.facebook.com/IWGIAHealthCareAgent" target="_blank" rel="noopener noreferrer">
+            Facebook (@IWGIAHealthCareAgent) ↗
+          </a>
           <Link to="/services">Other Offerings</Link>
         </div>
 
