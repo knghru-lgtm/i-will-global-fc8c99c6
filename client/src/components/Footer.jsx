@@ -25,6 +25,9 @@ const Footer = () => {
           <Link to="/about-us">About Us</Link>
           <Link to="/meet-the-team">Meet the Team</Link>
           <Link to="/medicare-resources">Medicare Resources</Link>
+          <a href="https://wellcare.isf.io/purl/IWillGlobal" target="_blank" rel="noopener noreferrer">
+            Shop Wellcare Medicare Plans ↗
+          </a>
           <Link to="/services">Other Offerings</Link>
         </div>
 

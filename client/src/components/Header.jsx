@@ -26,7 +26,17 @@ const Header = () => {
               <Mail size={14} /> <span>info@iwillglobal.com</span>
             </a>
           </div>
-          <div className="agent-locator">
+          <div className="agent-locator" style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+            <a
+              href="https://wellcare.isf.io/purl/IWillGlobal"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="contact-link text-accent"
+              style={{ fontWeight: 700 }}
+              title="Shop Wellcare Medicare Plans Online"
+            >
+              <span>Shop Wellcare Medicare Plans ↗</span>
+            </a>
             <Link to="/meet-the-team" className="contact-link text-accent">
               <MapPin size={14} /> <span>Meet the Team</span>
             </Link>
@@ -129,8 +139,11 @@ const Header = () => {
               >
                 <span>🎙️</span> <span>Receptionist</span>
               </button>
-              <a href="https://my.destinationrx.com/hub/s/SMPJW7R2A" target="_blank" rel="noreferrer" className="btn btn-accent" style={{ textAlign: 'center', width: '100%', fontWeight: 700 }}>
+              <a href="https://my.destinationrx.com/hub/s/SMPJW7R2A" target="_blank" rel="noopener noreferrer" className="btn btn-accent" style={{ textAlign: 'center', width: '100%', fontWeight: 700 }}>
                 Find a Plan (Medicare) ↗
+              </a>
+              <a href="https://wellcare.isf.io/purl/IWillGlobal" target="_blank" rel="noopener noreferrer" className="btn btn-secondary" style={{ textAlign: 'center', width: '100%', fontWeight: 700, borderColor: 'var(--accent)', color: '#ffd88a', background: 'rgba(5, 16, 57, 0.92)' }}>
+                Shop Wellcare Medicare Plans ↗
               </a>
               <a href="tel:(480) 331-9455" className="btn btn-primary" style={{ textAlign: 'center', width: '100%' }}>
                 📞 Call (480) 331-9455

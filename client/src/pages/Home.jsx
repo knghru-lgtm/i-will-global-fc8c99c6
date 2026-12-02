@@ -267,6 +267,17 @@ const Home = () => {
                 >
                   <PlayCircle size={15} color="#ffd88a" /> Watch Video
                 </button>
+                <a
+                  href="https://wellcare.isf.io/purl/IWillGlobal"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-accent"
+                  style={{ padding: '0.65rem 1rem', fontSize: '0.88rem', width: '100%', justifyContent: 'space-between', fontWeight: 800, display: 'inline-flex', alignItems: 'center' }}
+                  title="Shop Wellcare Medicare Plans Online"
+                >
+                  <span>Shop Wellcare Medicare Plans</span>
+                  <ArrowRight size={16} />
+                </a>
               </div>
             </div>
 
@@ -390,6 +401,16 @@ const Home = () => {
               >
                 2027 Medicare Education Hub <ArrowRight size={16} className="ml-1" />
               </Link>
+              <a
+                href="https://wellcare.isf.io/purl/IWillGlobal"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-white"
+                style={{ padding: '0.85rem 1.8rem', fontSize: '1rem', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}
+                title="Shop Wellcare Medicare Plans Online"
+              >
+                <ShieldCheck size={18} /> Shop Wellcare Medicare Plans ↗
+              </a>
               <button 
                 type="button" 
                 className="btn btn-secondary shadow-glow" 

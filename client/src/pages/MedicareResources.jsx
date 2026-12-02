@@ -343,6 +343,16 @@ const MedicareResources = () => {
               <PlayCircle size={18} color="#ffd88a" /> Watch Video Guide
             </button>
             <a 
+              href="https://wellcare.isf.io/purl/IWillGlobal" 
+              target="_blank" 
+              rel="noopener noreferrer" 
+              className="btn btn-accent"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', fontWeight: 800 }}
+              title="Shop Wellcare Medicare Plans Online"
+            >
+              <ArrowRight size={18} /> Shop Wellcare Medicare Plans ↗
+            </a>
+            <a 
               href="tel:(480) 331-9455" 
               className="btn btn-white"
               style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}
@@ -601,8 +611,11 @@ const MedicareResources = () => {
                 <a href="tel:(480) 331-9455" className="btn btn-primary" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
                   <PhoneCall size={16} /> Call (480) 331-9455
                 </a>
-                <a href="https://my.destinationrx.com/hub/s/SMPJW7R2A" target="_blank" rel="noreferrer" className="btn btn-accent" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+                <a href="https://my.destinationrx.com/hub/s/SMPJW7R2A" target="_blank" rel="noopener noreferrer" className="btn btn-accent" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
                   <FileText size={16} /> Find a Plan (Medicare) ↗
+                </a>
+                <a href="https://wellcare.isf.io/purl/IWillGlobal" target="_blank" rel="noopener noreferrer" className="btn btn-secondary" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', fontWeight: 700, borderColor: 'var(--accent)', color: '#ffd88a', background: 'rgba(5, 16, 57, 0.92)' }} title="Shop Wellcare Medicare Plans Online">
+                  <ShieldCheck size={16} color="#ffd88a" /> Shop Wellcare Medicare Plans ↗
                 </a>
               </div>
             </div>
@@ -635,8 +648,11 @@ const MedicareResources = () => {
             <a href="tel:(480) 331-9455" className="btn btn-primary">
               Speak With a Licensed Agent: (480) 331-9455
             </a>
-            <a href="https://my.destinationrx.com/hub/s/SMPJW7R2A" target="_blank" rel="noreferrer" className="btn btn-secondary" title="Find a Medicare Plan Online via DestinationRx">
+            <a href="https://my.destinationrx.com/hub/s/SMPJW7R2A" target="_blank" rel="noopener noreferrer" className="btn btn-secondary" title="Find a Medicare Plan Online via DestinationRx">
               Find a Medicare Plan Online ↗
+            </a>
+            <a href="https://wellcare.isf.io/purl/IWillGlobal" target="_blank" rel="noopener noreferrer" className="btn btn-accent" style={{ fontWeight: 800 }} title="Shop Wellcare Medicare Plans Online">
+              Shop Wellcare Medicare Plans ↗
             </a>
           </div>
           <div style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTop: '1px solid rgba(0,0,0,0.08)', fontSize: '0.85rem', color: '#475569' }}>
