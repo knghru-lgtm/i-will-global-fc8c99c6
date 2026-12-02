@@ -10620,8 +10620,8 @@ import net from "node:net";
 import os from "node:os";
 import { WebSocketServer } from "ws";
 import { existsSync as existsSync7, readFileSync as readFileSync7 } from "node:fs";
-import path11 from "node:path";
-import { fileURLToPath as fileURLToPath6 } from "node:url";
+import path12 from "node:path";
+import { fileURLToPath as fileURLToPath7 } from "node:url";
 
 // server/src/routes/records.ts
 init_db();
@@ -17957,6 +17957,9 @@ socialRouter.post("/optimize", (_req, res) => {
 init_db();
 init_googleWorkspace();
 import { Router as Router9 } from "express";
+import fs5 from "node:fs";
+import path11 from "node:path";
+import { fileURLToPath as fileURLToPath6 } from "node:url";
 
 // server/src/social/FacebookPublisher.ts
 import fs3 from "node:fs";
@@ -18589,11 +18592,124 @@ metaSocialWebhook.post("/meta-social/publish-facebook", async (req, res) => {
     results
   });
 });
+var META_GRAPH_V21 = "https://graph.facebook.com/v21.0";
+var REQUIRED_META_SCOPES = [
+  "pages_show_list",
+  "pages_read_engagement",
+  "pages_manage_posts",
+  "pages_manage_engagement",
+  "instagram_basic",
+  "instagram_content_publish",
+  "business_management"
+];
+function getMetaOAuthRedirectUri(req) {
+  const host = req.get("x-forwarded-host") || req.get("host") || "voice.iwillglobal.com";
+  const proto = req.get("x-forwarded-proto") || (host.includes("localhost") || host.includes("127.0.0.1") ? "http" : "https");
+  return `${proto}://${host}/api/webhooks/meta-social/oauth/callback`;
+}
+function upsertEnvKeysOnDisk(updates) {
+  const thisDir = path11.dirname(fileURLToPath6(import.meta.url));
+  const repoRoot2 = path11.basename(thisDir) === "api" ? path11.resolve(thisDir, "..") : path11.resolve(thisDir, "..", "..", "..");
+  for (const envFile of [path11.join(repoRoot2, ".env"), path11.join(repoRoot2, "server", ".env")]) {
+    try {
+      const existing = fs5.existsSync(envFile) ? fs5.readFileSync(envFile, "utf-8").split(/\r?\n/) : [];
+      const seen = /* @__PURE__ */ new Set();
+      const next = existing.map((line) => {
+        const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/);
+        if (m && Object.prototype.hasOwnProperty.call(updates, m[1])) {
+          seen.add(m[1]);
+          return `${m[1]}=${updates[m[1]]}`;
+        }
+        return line;
+      });
+      for (const [k, v] of Object.entries(updates)) {
+        if (!seen.has(k)) next.push(`${k}=${v}`);
+        process.env[k] = v;
+      }
+      fs5.writeFileSync(envFile, next.join("\n").replace(/\n*$/, "\n"), { encoding: "utf-8", mode: 384 });
+    } catch {
+    }
+  }
+}
+metaSocialWebhook.get("/meta-social/oauth/start", (req, res) => {
+  const appId = String(process.env.FACEBOOK_APP_ID || "1691454712578082").trim();
+  const redirectUri2 = getMetaOAuthRedirectUri(req);
+  const scope = REQUIRED_META_SCOPES.join(",");
+  const authUrl2 = `https://www.facebook.com/v21.0/dialog/oauth?client_id=${encodeURIComponent(appId)}&redirect_uri=${encodeURIComponent(redirectUri2)}&scope=${encodeURIComponent(scope)}&response_type=code&auth_type=rerequest`;
+  return res.redirect(authUrl2);
+});
+metaSocialWebhook.get("/meta-social/oauth/callback", async (req, res) => {
+  try {
+    const code = String(req.query.code || "").trim();
+    const errReason = String(req.query.error_message || req.query.error || "").trim();
+    if (errReason || !code) {
+      return res.status(400).json({ ok: false, error: errReason || "Missing OAuth code parameter" });
+    }
+    const appId = String(process.env.FACEBOOK_APP_ID || "1691454712578082").trim();
+    const appSecret = String(process.env.FACEBOOK_APP_SECRET || process.env.META_APP_SECRET || "").trim();
+    if (!appSecret) {
+      return res.status(500).json({ ok: false, error: "FACEBOOK_APP_SECRET is not configured on server." });
+    }
+    const redirectUri2 = getMetaOAuthRedirectUri(req);
+    const tokenRes = await fetch(
+      `${META_GRAPH_V21}/oauth/access_token?client_id=${encodeURIComponent(appId)}&redirect_uri=${encodeURIComponent(redirectUri2)}&client_secret=${encodeURIComponent(appSecret)}&code=${encodeURIComponent(code)}`
+    );
+    const tokenData = await tokenRes.json();
+    if (!tokenRes.ok || !tokenData?.access_token) {
+      return res.status(400).json({ ok: false, step: "code_exchange", error: tokenData?.error || tokenData });
+    }
+    const llRes = await fetch(
+      `${META_GRAPH_V21}/oauth/access_token?grant_type=fb_exchange_token&client_id=${encodeURIComponent(appId)}&client_secret=${encodeURIComponent(appSecret)}&fb_exchange_token=${encodeURIComponent(tokenData.access_token)}`
+    );
+    const llData = await llRes.json();
+    const userToken = String(llData?.access_token || tokenData.access_token);
+    const accRes = await fetch(
+      `${META_GRAPH_V21}/me/accounts?fields=id,name,username,link,access_token,instagram_business_account{id,username}&limit=50&access_token=${encodeURIComponent(userToken)}`
+    );
+    const accData = await accRes.json();
+    const pages = Array.isArray(accData?.data) ? accData.data : [];
+    const target = pages.find(
+      (p) => String(p.id) === "107201877374484" || String(p.username || "").toLowerCase() === "iwgiahealthcareagent"
+    ) || pages[0];
+    if (!target?.id || !target?.access_token) {
+      return res.status(400).json({
+        ok: false,
+        step: "me_accounts",
+        error: "No managed Facebook Page returned for IWGIAHealthCareAgent.",
+        pagesFound: pages.length
+      });
+    }
+    const updates = {
+      FACEBOOK_APP_ID: appId,
+      FACEBOOK_PAGE_ID: String(target.id),
+      FACEBOOK_PAGE_ACCESS_TOKEN: String(target.access_token),
+      INSTAGRAM_ACCESS_TOKEN: String(target.access_token),
+      INSTAGRAM_USERNAME: String(target.instagram_business_account?.username || "iwillglobal")
+    };
+    if (target.instagram_business_account?.id) {
+      updates.INSTAGRAM_BUSINESS_ACCOUNT_ID = String(target.instagram_business_account.id);
+      updates.INSTAGRAM_ACCOUNT_ID = String(target.instagram_business_account.id);
+    }
+    upsertEnvKeysOnDisk(updates);
+    return res.json({
+      ok: true,
+      message: "Permanent Facebook Page + Instagram tokens saved and activated live!",
+      facebookPageId: updates.FACEBOOK_PAGE_ID,
+      facebookPageName: target.name,
+      facebookPageUrl: FACEBOOK_PAGE_URL,
+      instagramBusinessAccountId: updates.INSTAGRAM_BUSINESS_ACCOUNT_ID || null,
+      instagramUrl: INSTAGRAM_URL,
+      nextStep: "Your 5x/day iwg-social-scheduler will now publish automatically to Facebook and Instagram."
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
 
 // server/src/index.ts
 init_realtime();
 init_sarahVoiceService();
-var GV_LOGIN_TOKEN_FILE = path11.join(repoRoot, "server", "data", "gv-login-token.txt");
+var GV_LOGIN_TOKEN_FILE = path12.join(repoRoot, "server", "data", "gv-login-token.txt");
 function getGvVncPort() {
   const n = Number(process.env.GV_VNC_PORT || 6080);
   return Number.isFinite(n) && n > 0 ? n : 6080;
@@ -18823,9 +18939,9 @@ function createApp() {
   const buildLiveWatchdogPayload = async () => {
     const gv = await getGvWatchdogStatus();
     const tmpDir = process.platform === "win32" ? os.tmpdir() : "/tmp";
-    const callStatePath = path11.join(tmpDir, "sarah-call-state.json");
-    const missedPngPath = path11.join(tmpDir, "missed-call-debug.png");
-    const liveStatusPngPath = path11.join(tmpDir, "gv-live-status.png");
+    const callStatePath = path12.join(tmpDir, "sarah-call-state.json");
+    const missedPngPath = path12.join(tmpDir, "missed-call-debug.png");
+    const liveStatusPngPath = path12.join(tmpDir, "gv-live-status.png");
     let liveCallState = { status: "IDLE" };
     if (existsSync7(callStatePath)) {
       try {
@@ -18840,7 +18956,7 @@ function createApp() {
       missedCallDebugScreenshot: existsSync7(missedPngPath) ? missedPngPath : null,
       liveStatusScreenshot: existsSync7(liveStatusPngPath) ? liveStatusPngPath : null
     };
-    const reportPath = path11.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
+    const reportPath = path12.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
     if (existsSync7(reportPath)) {
       try {
         const parsed = JSON.parse(readFileSync7(reportPath, "utf8"));
@@ -18953,7 +19069,7 @@ function createApp() {
   app.use("/api/public", publicSocialRouter);
   app.use("/webhooks", metaSocialWebhook);
   app.use("/api/webhooks", metaSocialWebhook);
-  const widgetDir = path11.join(repoRoot, "server", "public");
+  const widgetDir = path12.join(repoRoot, "server", "public");
   if (existsSync7(widgetDir)) {
     app.use("/widget", express.static(widgetDir, { maxAge: "1h" }));
   }
@@ -18968,12 +19084,12 @@ function createApp() {
   app.use("/api/sarah", sarahAuth);
   app.use("/api/social", socialRouter);
   app.use("/api", api);
-  const dist = path11.join(repoRoot, "client", "dist");
-  const clientPublic = path11.join(repoRoot, "client", "public");
+  const dist = path12.join(repoRoot, "client", "dist");
+  const clientPublic = path12.join(repoRoot, "client", "public");
   app.use(
     express.static(dist, {
       setHeaders(res, filePath) {
-        if (filePath.includes(`${path11.sep}assets${path11.sep}`)) {
+        if (filePath.includes(`${path12.sep}assets${path12.sep}`)) {
           res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
         } else if (filePath.endsWith("index.html")) {
           res.setHeader("Cache-Control", "no-cache");
@@ -18991,7 +19107,7 @@ function createApp() {
   }
   app.use((req, res, next) => {
     if (req.path.startsWith("/api")) return next();
-    const indexHtml = path11.join(dist, "index.html");
+    const indexHtml = path12.join(dist, "index.html");
     if (!existsSync7(indexHtml)) return next();
     res.setHeader("Cache-Control", "no-cache");
     res.sendFile("index.html", { root: dist });
@@ -19083,9 +19199,9 @@ function attachSarahWebSocket(server) {
   });
   return wss;
 }
-var entryFile = path11.resolve(fileURLToPath6(import.meta.url)).toLowerCase();
-var argvFile = process.argv[1] ? path11.resolve(process.argv[1]).toLowerCase() : "";
-var pm2ExecFile = process.env.pm_exec_path ? path11.resolve(process.env.pm_exec_path).toLowerCase() : "";
+var entryFile = path12.resolve(fileURLToPath7(import.meta.url)).toLowerCase();
+var argvFile = process.argv[1] ? path12.resolve(process.argv[1]).toLowerCase() : "";
+var pm2ExecFile = process.env.pm_exec_path ? path12.resolve(process.env.pm_exec_path).toLowerCase() : "";
 var isMain2 = process.env.NODE_ENV !== "test" && (entryFile === argvFile || entryFile === pm2ExecFile || argvFile.includes("processcontainer"));
 if (isMain2) {
   const app = createApp();

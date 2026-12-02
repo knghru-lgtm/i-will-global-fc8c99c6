@@ -11,6 +11,9 @@
 
 import { Router } from 'express';
 import type { Request, Response } from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { insert, q } from '../db/index.ts';
 import { createGoogleTask } from '../services/googleWorkspace.ts';
 import { OFFICIAL_IWG_PHONE } from '../social/compliance.ts';
@@ -267,4 +270,158 @@ metaSocialWebhook.post('/meta-social/publish-facebook', async (req: Request, res
     dateMst: todayMst,
     results,
   });
+});
+
+// ============================================================================
+// META PAGES + INSTAGRAM 4-STEP OAUTH FLOW (Permanent expires_at=0 Page Token)
+// 1. GET /api/webhooks/meta-social/oauth/start   -> Redirects to Facebook Login
+// 2. GET /api/webhooks/meta-social/oauth/callback -> Exchanges code -> Long-Lived User Token
+//    -> Permanent Page Token for IWGIAHealthCareAgent (107201877374484) + @iwillglobal
+//    -> Persists to .env & server/.env (chmod 600) and reloads process.env live!
+// ============================================================================
+const META_GRAPH_V21 = 'https://graph.facebook.com/v21.0';
+const REQUIRED_META_SCOPES = [
+  'pages_show_list',
+  'pages_read_engagement',
+  'pages_manage_posts',
+  'pages_manage_engagement',
+  'instagram_basic',
+  'instagram_content_publish',
+  'business_management',
+];
+
+function getMetaOAuthRedirectUri(req: Request): string {
+  const host = req.get('x-forwarded-host') || req.get('host') || 'voice.iwillglobal.com';
+  const proto = req.get('x-forwarded-proto') || (host.includes('localhost') || host.includes('127.0.0.1') ? 'http' : 'https');
+  return `${proto}://${host}/api/webhooks/meta-social/oauth/callback`;
+}
+
+function upsertEnvKeysOnDisk(updates: Record<string, string>): void {
+  const thisDir = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot =
+    path.basename(thisDir) === 'api'
+      ? path.resolve(thisDir, '..')
+      : path.resolve(thisDir, '..', '..', '..');
+  for (const envFile of [path.join(repoRoot, '.env'), path.join(repoRoot, 'server', '.env')]) {
+    try {
+      const existing = fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf-8').split(/\r?\n/) : [];
+      const seen = new Set<string>();
+      const next = existing.map((line) => {
+        const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/);
+        if (m && Object.prototype.hasOwnProperty.call(updates, m[1])) {
+          seen.add(m[1]);
+          return `${m[1]}=${updates[m[1]]}`;
+        }
+        return line;
+      });
+      for (const [k, v] of Object.entries(updates)) {
+        if (!seen.has(k)) next.push(`${k}=${v}`);
+        process.env[k] = v;
+      }
+      fs.writeFileSync(envFile, next.join('\n').replace(/\n*$/, '\n'), { encoding: 'utf-8', mode: 0o600 });
+    } catch {
+      // ignore if path not writable
+    }
+  }
+}
+
+metaSocialWebhook.get('/meta-social/oauth/start', (req: Request, res: Response) => {
+  const appId = String(process.env.FACEBOOK_APP_ID || '1691454712578082').trim();
+  const redirectUri = getMetaOAuthRedirectUri(req);
+  const scope = REQUIRED_META_SCOPES.join(',');
+  const authUrl =
+    `https://www.facebook.com/v21.0/dialog/oauth?client_id=${encodeURIComponent(appId)}` +
+    `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+    `&scope=${encodeURIComponent(scope)}` +
+    `&response_type=code&auth_type=rerequest`;
+  return res.redirect(authUrl);
+});
+
+metaSocialWebhook.get('/meta-social/oauth/callback', async (req: Request, res: Response) => {
+  try {
+    const code = String(req.query.code || '').trim();
+    const errReason = String(req.query.error_message || req.query.error || '').trim();
+    if (errReason || !code) {
+      return res.status(400).json({ ok: false, error: errReason || 'Missing OAuth code parameter' });
+    }
+
+    const appId = String(process.env.FACEBOOK_APP_ID || '1691454712578082').trim();
+    const appSecret = String(process.env.FACEBOOK_APP_SECRET || process.env.META_APP_SECRET || '').trim();
+    if (!appSecret) {
+      return res.status(500).json({ ok: false, error: 'FACEBOOK_APP_SECRET is not configured on server.' });
+    }
+
+    const redirectUri = getMetaOAuthRedirectUri(req);
+
+    // Step 3: Exchange authorization code for short-lived User Access Token
+    const tokenRes = await fetch(
+      `${META_GRAPH_V21}/oauth/access_token?client_id=${encodeURIComponent(appId)}` +
+        `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+        `&client_secret=${encodeURIComponent(appSecret)}` +
+        `&code=${encodeURIComponent(code)}`
+    );
+    const tokenData: any = await tokenRes.json();
+    if (!tokenRes.ok || !tokenData?.access_token) {
+      return res.status(400).json({ ok: false, step: 'code_exchange', error: tokenData?.error || tokenData });
+    }
+
+    // Exchange for 60-day Long-Lived User Token so derived Page Token is permanent (expires_at = 0)
+    const llRes = await fetch(
+      `${META_GRAPH_V21}/oauth/access_token?grant_type=fb_exchange_token` +
+        `&client_id=${encodeURIComponent(appId)}` +
+        `&client_secret=${encodeURIComponent(appSecret)}` +
+        `&fb_exchange_token=${encodeURIComponent(tokenData.access_token)}`
+    );
+    const llData: any = await llRes.json();
+    const userToken = String(llData?.access_token || tokenData.access_token);
+
+    // Step 4: Request Permanent Page Access Token & Linked Instagram Business Account
+    const accRes = await fetch(
+      `${META_GRAPH_V21}/me/accounts?fields=id,name,username,link,access_token,instagram_business_account{id,username}&limit=50&access_token=${encodeURIComponent(userToken)}`
+    );
+    const accData: any = await accRes.json();
+    const pages = Array.isArray(accData?.data) ? accData.data : [];
+    const target =
+      pages.find(
+        (p: any) =>
+          String(p.id) === '107201877374484' ||
+          String(p.username || '').toLowerCase() === 'iwgiahealthcareagent'
+      ) || pages[0];
+
+    if (!target?.id || !target?.access_token) {
+      return res.status(400).json({
+        ok: false,
+        step: 'me_accounts',
+        error: 'No managed Facebook Page returned for IWGIAHealthCareAgent.',
+        pagesFound: pages.length,
+      });
+    }
+
+    const updates: Record<string, string> = {
+      FACEBOOK_APP_ID: appId,
+      FACEBOOK_PAGE_ID: String(target.id),
+      FACEBOOK_PAGE_ACCESS_TOKEN: String(target.access_token),
+      INSTAGRAM_ACCESS_TOKEN: String(target.access_token),
+      INSTAGRAM_USERNAME: String(target.instagram_business_account?.username || 'iwillglobal'),
+    };
+    if (target.instagram_business_account?.id) {
+      updates.INSTAGRAM_BUSINESS_ACCOUNT_ID = String(target.instagram_business_account.id);
+      updates.INSTAGRAM_ACCOUNT_ID = String(target.instagram_business_account.id);
+    }
+
+    upsertEnvKeysOnDisk(updates);
+
+    return res.json({
+      ok: true,
+      message: 'Permanent Facebook Page + Instagram tokens saved and activated live!',
+      facebookPageId: updates.FACEBOOK_PAGE_ID,
+      facebookPageName: target.name,
+      facebookPageUrl: FACEBOOK_PAGE_URL,
+      instagramBusinessAccountId: updates.INSTAGRAM_BUSINESS_ACCOUNT_ID || null,
+      instagramUrl: INSTAGRAM_URL,
+      nextStep: 'Your 5x/day iwg-social-scheduler will now publish automatically to Facebook and Instagram.',
+    });
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
 });
