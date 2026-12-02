@@ -111,19 +111,27 @@ async function tick() {
       if (nowMinutes < slotMin) continue;
 
       if (hasFbToken) {
-        const fbRes = await publishPostToFacebook(post);
-        if (!fbRes.skipped) {
-          console.log(
-            `[Social Scheduler] Facebook (${post.slot_time_mst}): ${fbRes.ok ? `PUBLISHED ${fbRes.facebookPostId}` : `ERROR ${fbRes.reason}`}`
-          );
+        try {
+          const fbRes = await publishPostToFacebook(post);
+          if (!fbRes.skipped) {
+            console.log(
+              `[Social Scheduler] Facebook (${post.slot_time_mst}): ${fbRes.ok ? `PUBLISHED ${fbRes.facebookPostId}` : `ERROR ${fbRes.reason}`}`
+            );
+          }
+        } catch (fbErr) {
+          console.error(`[Social Scheduler] Facebook (${post.slot_time_mst}) error:`, fbErr?.message || fbErr);
         }
       }
       if (hasIgToken) {
-        const igRes = await publishPostToInstagram(post);
-        if (!igRes.skipped) {
-          console.log(
-            `[Social Scheduler] Instagram (${post.slot_time_mst}): ${igRes.ok ? `PUBLISHED ${igRes.instagramMediaId}` : `ERROR ${igRes.reason}`}`
-          );
+        try {
+          const igRes = await publishPostToInstagram(post);
+          if (!igRes.skipped) {
+            console.log(
+              `[Social Scheduler] Instagram (${post.slot_time_mst}): ${igRes.ok ? `PUBLISHED ${igRes.instagramMediaId}` : `ERROR ${igRes.reason}`}`
+            );
+          }
+        } catch (igErr) {
+          console.error(`[Social Scheduler] Instagram (${post.slot_time_mst}) error:`, igErr?.message || igErr);
         }
       }
     }
