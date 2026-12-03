@@ -20,10 +20,15 @@ import { promisify } from 'node:util';
 
 const execAsync = promisify(exec);
 const PORT = Number(process.env.OVERLORD_PORT || 4999);
-const TICK_MS = 3000;
+const TICK_MS = 5000;
 const MAX_MEM_BYTES = 1800 * 1024 * 1024; // 1.8 GB
 const REQUIRED_PM2_APPS = ['sarah-server', 'sarah-daemon', 'erica-daemon', 'iwg-social-scheduler'];
 const STARTED_AT_MS = Date.now();
+const KING_ENV = {
+  ...process.env,
+  HOME: '/home/king',
+  XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || '/run/user/1001',
+};
 
 const recentHeals = [];
 function logHeal(msg) {
@@ -55,7 +60,7 @@ let lastDeepRestartMs = 0;
 
 async function runCmd(cmd, timeout = 5000) {
   try {
-    const { stdout } = await execAsync(cmd, { timeout });
+    const { stdout } = await execAsync(cmd, { timeout, env: KING_ENV });
     return { ok: true, stdout: stdout.trim() };
   } catch (err) {
     return { ok: false, stdout: String(err?.stdout || '').trim(), stderr: String(err?.stderr || err?.message || '').trim() };
@@ -63,8 +68,8 @@ async function runCmd(cmd, timeout = 5000) {
 }
 
 async function runAsKing(cmd, timeout = 6000) {
-  const safeCmd = cmd.replace(/'/g, "'\\''");
-  return runCmd(`su - king -c 'export XDG_RUNTIME_DIR=/run/user/1001; ${safeCmd}'`, timeout);
+  // Runs natively as user king (zero PAM su overhead!)
+  return runCmd(cmd, timeout);
 }
 
 async function healSystemdService(serviceName) {
@@ -73,7 +78,7 @@ async function healSystemdService(serviceName) {
   const unitExists = await runCmd(`systemctl list-unit-files ${serviceName}.service`);
   if (!unitExists.stdout.includes(serviceName)) return 'not-installed';
   logHeal(`systemd service ${serviceName} was "${check.stdout || 'inactive'}" — restarting...`);
-  await runCmd(`systemctl restart ${serviceName}`, 12000);
+  await runCmd(`sudo -n systemctl restart ${serviceName}`, 12000);
   const recheck = await runCmd(`systemctl is-active ${serviceName}`);
   return recheck.stdout || 'restarted';
 }

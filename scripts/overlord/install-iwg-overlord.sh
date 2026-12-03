@@ -20,8 +20,10 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-User=root
+User=king
 WorkingDirectory=/opt/iwg-overlord
+Environment=HOME=/home/king
+Environment=XDG_RUNTIME_DIR=/run/user/1001
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=OVERLORD_PORT=4999
 ExecStart=${NODE_BIN} /opt/iwg-overlord/overlord.mjs
