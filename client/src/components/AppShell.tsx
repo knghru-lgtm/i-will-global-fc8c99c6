@@ -146,6 +146,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     { path: '/commissions', label: 'Commissions', icon: '💰', roles: ['admin', 'manager', 'licensed_agent', 'scheduler'] },
     { path: '/inbox', label: 'Unified Inbox (Chat & Mail)', icon: '📥', roles: ['admin', 'manager', 'licensed_agent', 'scheduler'] },
     { path: '/activities', label: 'Activities & Calls', icon: '📞', roles: ['admin', 'manager', 'licensed_agent', 'scheduler'] },
+    { path: '/media-machine', label: 'Media Machine & Leads', icon: '🎬', roles: ['admin', 'manager', 'licensed_agent'] },
     { path: '/team', label: 'Team Directory & Governance', icon: '🛡️', roles: ['admin', 'manager'] },
     { path: '/settings', label: 'Settings', icon: '⚙️', roles: ['admin', 'manager', 'licensed_agent', 'scheduler'] },
   ].filter((item) => item.roles.includes(activeRole) || (item.path === '/team' && (user?.role === 'admin' || user?.email?.toLowerCase() === 'king@iwillglobal.com' || user?.email?.toLowerCase() === 'aneesha@iwillglobal.com')));

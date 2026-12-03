@@ -14,6 +14,7 @@ import { ActivitiesPage } from './pages/ActivitiesPage';
 import { CalendarPage } from './pages/CalendarPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { TeamPage } from './pages/TeamPage';
+import { MediaMachinePage } from './pages/MediaMachinePage';
 import { RecordDetailPage } from './pages/RecordDetailPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { PublicSOAPage } from './pages/PublicSOAPage';
@@ -263,6 +264,7 @@ const ProtectedRoutes: React.FC = () => {
         <Route path="/calendar" element={<CalendarPage />} />
         <Route path="/reports" element={<ReportsPage />} />
         <Route path="/team" element={<TeamPage />} />
+        <Route path="/media-machine" element={<MediaMachinePage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>

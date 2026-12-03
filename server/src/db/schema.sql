@@ -377,3 +377,75 @@ CREATE INDEX IF NOT EXISTS idx_leads_status_updated ON leads(status, updated_at 
 CREATE INDEX IF NOT EXISTS idx_acts_related_created ON activities(related_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_acts_appointment_due ON activities(due_at) WHERE type = 'appointment';
 CREATE INDEX IF NOT EXISTS idx_msgs_conv ON messages(conversation_id, created_at);
+
+-- ============================================================================
+-- IWG AUTONOMOUS VIRAL MEDIA & LEAD-CONVERSION ENGINE (CLOSED-LOOP ATTRIBUTION)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS social_campaigns_posts (
+  id TEXT PRIMARY KEY,
+  platform TEXT NOT NULL,
+  format TEXT NOT NULL,
+  pillar TEXT NOT NULL,
+  hook_archetype TEXT NOT NULL,
+  hook_text TEXT NOT NULL,
+  caption TEXT NOT NULL,
+  cta_type TEXT NOT NULL DEFAULT 'call_and_book',
+  tracking_code TEXT NOT NULL UNIQUE,
+  media_urls JSONB NOT NULL DEFAULT '[]'::jsonb,
+  remote_post_id TEXT,
+  permalink TEXT,
+  published_at TIMESTAMPTZ,
+  predicted_virality_score REAL NOT NULL DEFAULT 90,
+  quality_gate_score REAL NOT NULL DEFAULT 9.0,
+  status TEXT NOT NULL DEFAULT 'queued',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS social_engagement_snapshots (
+  id TEXT PRIMARY KEY,
+  post_id TEXT NOT NULL REFERENCES social_campaigns_posts(id) ON DELETE CASCADE,
+  window_label TEXT NOT NULL DEFAULT '1h',
+  checked_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  impressions INTEGER NOT NULL DEFAULT 0,
+  reach INTEGER NOT NULL DEFAULT 0,
+  likes INTEGER NOT NULL DEFAULT 0,
+  comments INTEGER NOT NULL DEFAULT 0,
+  shares INTEGER NOT NULL DEFAULT 0,
+  saves INTEGER NOT NULL DEFAULT 0,
+  video_avg_watch_pct REAL NOT NULL DEFAULT 0,
+  link_clicks INTEGER NOT NULL DEFAULT 0,
+  dm_or_comment_triggers INTEGER NOT NULL DEFAULT 0,
+  composite_conversion_score REAL NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS social_attributed_leads (
+  id TEXT PRIMARY KEY,
+  post_id TEXT REFERENCES social_campaigns_posts(id) ON DELETE SET NULL,
+  tracking_code TEXT NOT NULL,
+  lead_id TEXT REFERENCES leads(id) ON DELETE SET NULL,
+  channel TEXT NOT NULL DEFAULT 'landing_link',
+  caller_or_prospect_name TEXT,
+  phone TEXT,
+  email TEXT,
+  keyword_triggered TEXT,
+  utm_source TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS social_winning_playbook (
+  id TEXT PRIMARY KEY,
+  dimension TEXT NOT NULL,
+  rule_text TEXT NOT NULL,
+  win_rate_lift REAL NOT NULL DEFAULT 0,
+  sample_size INTEGER NOT NULL DEFAULT 1,
+  confidence REAL NOT NULL DEFAULT 0.75,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_social_posts_platform_pub ON social_campaigns_posts(platform, published_at DESC);
+CREATE INDEX IF NOT EXISTS idx_social_posts_tracking ON social_campaigns_posts(tracking_code);
+CREATE INDEX IF NOT EXISTS idx_social_snaps_post ON social_engagement_snapshots(post_id, checked_at DESC);
+CREATE INDEX IF NOT EXISTS idx_social_leads_post ON social_attributed_leads(post_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_social_leads_code ON social_attributed_leads(tracking_code);
+CREATE INDEX IF NOT EXISTS idx_social_playbook_active ON social_winning_playbook(dimension, active, win_rate_lift DESC);

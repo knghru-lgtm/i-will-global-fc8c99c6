@@ -31,6 +31,8 @@ import {
   getInstagramAccessToken,
   publishPostToInstagram,
 } from '../../server/src/social/InstagramPublisher.ts';
+import { harvestMetaCommentsOnce } from '../../src/media-engine/leadHarvester.ts';
+import { pollMetaInsightsSnapshots, runNightlyGrowthPostMortem } from '../../src/media-engine/learner.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -76,6 +78,8 @@ const SLOT_MINUTES_MST = {
 };
 
 let lastOptimizedDate = '';
+let lastNightlyPostMortemDate = '';
+let lastInsightsPollMs = 0;
 let lastMissingTokenWarnMs = 0;
 
 async function tick() {
@@ -137,10 +141,36 @@ async function tick() {
     }
   }
 
+  // Every 5-minute tick: Harvest Facebook & Instagram comments -> CRM hot leads
+  try {
+    const h = await harvestMetaCommentsOnce();
+    if (h.repliedComments > 0 || h.leadsCreated > 0) {
+      console.log(`[Social Scheduler] Lead Harvester: checked=${h.checkedPosts}, replies=${h.repliedComments}, hotLeads=${h.leadsCreated}`);
+    }
+  } catch {}
+
+  // Every 30 minutes: Poll Meta Insights API -> social_engagement_snapshots
+  if (Date.now() - lastInsightsPollMs > 30 * 60 * 1000) {
+    lastInsightsPollMs = Date.now();
+    try {
+      const ins = await pollMetaInsightsSnapshots();
+      if (ins.polled > 0) console.log(`[Social Scheduler] Insights Poller: captured ${ins.polled} snapshots.`);
+    } catch {}
+  }
+
   // 11:00 PM MST Nightly Optimization Loop
   if (nowMinutes >= 23 * 60 && lastOptimizedDate !== todayMst) {
     lastOptimizedDate = todayMst;
     SocialOptimizationLoop.executeNightlyOptimization();
+  }
+
+  // 11:30 PM MST Nightly Gemini 2.5 Pro Growth Post-Mortem -> social_winning_playbook
+  if (nowMinutes >= 23 * 60 + 30 && lastNightlyPostMortemDate !== todayMst) {
+    lastNightlyPostMortemDate = todayMst;
+    try {
+      const evo = await runNightlyGrowthPostMortem();
+      console.log(`[Social Scheduler] Nightly Post-Mortem: promoted=${evo.promoted} (${evo.summary})`);
+    } catch {}
   }
 }
 

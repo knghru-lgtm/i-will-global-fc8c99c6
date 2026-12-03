@@ -19,6 +19,7 @@ import { sarahPublic, sarahAuth } from './routes/sarahDialer.ts';
 import { ericaRouter } from './routes/ericaRouter.ts';
 import { socialRouter, publicSocialRouter } from './routes/social.ts';
 import { metaSocialWebhook } from './routes/webhooksMetaSocial.ts';
+import { mediaMachineRouter, publicTrackingRouter } from './routes/mediaMachine.ts';
 import { subscribe } from './realtime.ts';
 import {
   handleSarahVoiceSession,
@@ -434,6 +435,12 @@ export function createApp() {
   app.use('/api/public', publicSocialRouter);
   app.use('/webhooks', metaSocialWebhook);
   app.use('/api/webhooks', metaSocialWebhook);
+  app.use('/go', publicTrackingRouter);
+  app.use('/api/go', publicTrackingRouter);
+  const mediaDir = path.join(repoRoot, 'server', 'public', 'media');
+  if (existsSync(mediaDir)) {
+    app.use('/media', express.static(mediaDir, { maxAge: '7d' }));
+  }
   const widgetDir = path.join(repoRoot, 'server', 'public');
   if (existsSync(widgetDir)) {
     app.use('/widget', express.static(widgetDir, { maxAge: '1h' }));
@@ -450,6 +457,7 @@ export function createApp() {
   app.use('/api/inbox', inbox);
   app.use('/api/sarah', sarahAuth);
   app.use('/api/social', socialRouter);
+  app.use('/api/media-machine', mediaMachineRouter);
   app.use('/api', api);
 
   // Serve the built 100% online web app on Google Cloud (https://iwillglobal.com & https://voice.iwillglobal.com)
