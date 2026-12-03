@@ -19,7 +19,10 @@ import { getFacebookPageAccessToken, resolveFacebookPageId } from './FacebookPub
 export const INSTAGRAM_HANDLE = 'iwillglobal';
 export const INSTAGRAM_URL = 'https://www.instagram.com/iwillglobal/';
 const GRAPH_API_BASE = 'https://graph.facebook.com/v21.0';
-const PUBLIC_MEDIA_BASE = String(process.env.APP_URL || 'https://voice.iwillglobal.com').replace(/\/+$/, '');
+const PUBLIC_MEDIA_BASE = String(
+  process.env.SOCIAL_MEDIA_CDN_BASE ||
+    'https://raw.githubusercontent.com/knghru-lgtm/i-will-global-fc8c99c6/main/client/public'
+).replace(/\/+$/, '');
 const INSTAGRAM_JPEG_POOL = [
   `${PUBLIC_MEDIA_BASE}/iwg-social-1.jpg`,
   `${PUBLIC_MEDIA_BASE}/iwg-social-2.jpg`,

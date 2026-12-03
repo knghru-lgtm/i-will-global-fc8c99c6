@@ -16,7 +16,10 @@ import type { DailySocialBatch, SocialPostPayload } from './types.ts';
 export const FACEBOOK_PAGE_HANDLE = 'IWGIAHealthCareAgent';
 export const FACEBOOK_PAGE_URL = 'https://www.facebook.com/IWGIAHealthCareAgent';
 const GRAPH_API_BASE = 'https://graph.facebook.com/v21.0';
-const PUBLIC_MEDIA_BASE = String(process.env.APP_URL || 'https://voice.iwillglobal.com').replace(/\/+$/, '');
+const PUBLIC_MEDIA_BASE = String(
+  process.env.SOCIAL_MEDIA_CDN_BASE ||
+    'https://raw.githubusercontent.com/knghru-lgtm/i-will-global-fc8c99c6/main/client/public'
+).replace(/\/+$/, '');
 
 const BRANDED_VIDEO_POOL = [
   `${PUBLIC_MEDIA_BASE}/videos/welcome-video.mp4`,

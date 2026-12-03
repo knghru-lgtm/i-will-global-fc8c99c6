@@ -17968,7 +17968,9 @@ import { fileURLToPath as fileURLToPath4 } from "node:url";
 var FACEBOOK_PAGE_HANDLE = "IWGIAHealthCareAgent";
 var FACEBOOK_PAGE_URL = "https://www.facebook.com/IWGIAHealthCareAgent";
 var GRAPH_API_BASE = "https://graph.facebook.com/v21.0";
-var PUBLIC_MEDIA_BASE = String(process.env.APP_URL || "https://voice.iwillglobal.com").replace(/\/+$/, "");
+var PUBLIC_MEDIA_BASE = String(
+  process.env.SOCIAL_MEDIA_CDN_BASE || "https://raw.githubusercontent.com/knghru-lgtm/i-will-global-fc8c99c6/main/client/public"
+).replace(/\/+$/, "");
 var BRANDED_VIDEO_POOL = [
   `${PUBLIC_MEDIA_BASE}/videos/welcome-video.mp4`,
   `${PUBLIC_MEDIA_BASE}/videos/medicare-guide-2027.mp4`
@@ -18246,7 +18248,9 @@ import { fileURLToPath as fileURLToPath5 } from "node:url";
 var INSTAGRAM_HANDLE = "iwillglobal";
 var INSTAGRAM_URL = "https://www.instagram.com/iwillglobal/";
 var GRAPH_API_BASE2 = "https://graph.facebook.com/v21.0";
-var PUBLIC_MEDIA_BASE2 = String(process.env.APP_URL || "https://voice.iwillglobal.com").replace(/\/+$/, "");
+var PUBLIC_MEDIA_BASE2 = String(
+  process.env.SOCIAL_MEDIA_CDN_BASE || "https://raw.githubusercontent.com/knghru-lgtm/i-will-global-fc8c99c6/main/client/public"
+).replace(/\/+$/, "");
 var INSTAGRAM_JPEG_POOL = [
   `${PUBLIC_MEDIA_BASE2}/iwg-social-1.jpg`,
   `${PUBLIC_MEDIA_BASE2}/iwg-social-2.jpg`
