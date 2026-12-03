@@ -19,7 +19,12 @@ import { getFacebookPageAccessToken, resolveFacebookPageId } from './FacebookPub
 export const INSTAGRAM_HANDLE = 'iwillglobal';
 export const INSTAGRAM_URL = 'https://www.instagram.com/iwillglobal/';
 const GRAPH_API_BASE = 'https://graph.facebook.com/v21.0';
-const DEFAULT_IMAGE_URL = 'https://voice.iwillglobal.com/iwg-hero.png';
+const PUBLIC_MEDIA_BASE = String(process.env.APP_URL || 'https://voice.iwillglobal.com').replace(/\/+$/, '');
+const INSTAGRAM_JPEG_POOL = [
+  `${PUBLIC_MEDIA_BASE}/iwg-social-1.jpg`,
+  `${PUBLIC_MEDIA_BASE}/iwg-social-2.jpg`,
+];
+const DEFAULT_IMAGE_URL = INSTAGRAM_JPEG_POOL[0];
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -202,8 +207,10 @@ export async function publishPostToInstagram(
   }
 
   const caption = formatInstagramCaption(post);
+  const hashSeed = Array.from(String(post.id || '0')).reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+  const pooledImage = INSTAGRAM_JPEG_POOL[hashSeed % INSTAGRAM_JPEG_POOL.length];
   const imageUrl = String(
-    options.imageUrl || process.env.INSTAGRAM_DEFAULT_IMAGE_URL || DEFAULT_IMAGE_URL
+    options.imageUrl || process.env.INSTAGRAM_DEFAULT_IMAGE_URL || pooledImage || DEFAULT_IMAGE_URL
   ).trim();
 
   if (options.dryRun) {

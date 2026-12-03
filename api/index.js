@@ -17974,9 +17974,8 @@ var BRANDED_VIDEO_POOL = [
   `${PUBLIC_MEDIA_BASE}/videos/medicare-guide-2027.mp4`
 ];
 var BRANDED_IMAGE_POOL = [
-  `${PUBLIC_MEDIA_BASE}/iwg-hero.png`,
-  `${PUBLIC_MEDIA_BASE}/avatar_agent.png`,
-  `${PUBLIC_MEDIA_BASE}/avatar_maya.png`
+  `${PUBLIC_MEDIA_BASE}/iwg-social-1.jpg`,
+  `${PUBLIC_MEDIA_BASE}/iwg-social-2.jpg`
 ];
 function selectFacebookMediaAsset(post) {
   const isVideoSlot = post.format === "short_form_video" || post.format === "evening_check_in";
@@ -18247,7 +18246,12 @@ import { fileURLToPath as fileURLToPath5 } from "node:url";
 var INSTAGRAM_HANDLE = "iwillglobal";
 var INSTAGRAM_URL = "https://www.instagram.com/iwillglobal/";
 var GRAPH_API_BASE2 = "https://graph.facebook.com/v21.0";
-var DEFAULT_IMAGE_URL = "https://voice.iwillglobal.com/iwg-hero.png";
+var PUBLIC_MEDIA_BASE2 = String(process.env.APP_URL || "https://voice.iwillglobal.com").replace(/\/+$/, "");
+var INSTAGRAM_JPEG_POOL = [
+  `${PUBLIC_MEDIA_BASE2}/iwg-social-1.jpg`,
+  `${PUBLIC_MEDIA_BASE2}/iwg-social-2.jpg`
+];
+var DEFAULT_IMAGE_URL = INSTAGRAM_JPEG_POOL[0];
 var __dirname4 = path10.dirname(fileURLToPath5(import.meta.url));
 var REPO_ROOT4 = path10.resolve(__dirname4, "..", "..", "..");
 var LEDGER_PATH2 = path10.join(REPO_ROOT4, "server", "data", "social_queue", "published-instagram.json");
@@ -18375,8 +18379,10 @@ async function publishPostToInstagram(post, options = {}) {
     };
   }
   const caption = formatInstagramCaption(post);
+  const hashSeed = Array.from(String(post.id || "0")).reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+  const pooledImage = INSTAGRAM_JPEG_POOL[hashSeed % INSTAGRAM_JPEG_POOL.length];
   const imageUrl = String(
-    options.imageUrl || process.env.INSTAGRAM_DEFAULT_IMAGE_URL || DEFAULT_IMAGE_URL
+    options.imageUrl || process.env.INSTAGRAM_DEFAULT_IMAGE_URL || pooledImage || DEFAULT_IMAGE_URL
   ).trim();
   if (options.dryRun) {
     return {

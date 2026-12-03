@@ -24,9 +24,8 @@ const BRANDED_VIDEO_POOL = [
 ];
 
 const BRANDED_IMAGE_POOL = [
-  `${PUBLIC_MEDIA_BASE}/iwg-hero.png`,
-  `${PUBLIC_MEDIA_BASE}/avatar_agent.png`,
-  `${PUBLIC_MEDIA_BASE}/avatar_maya.png`,
+  `${PUBLIC_MEDIA_BASE}/iwg-social-1.jpg`,
+  `${PUBLIC_MEDIA_BASE}/iwg-social-2.jpg`,
 ];
 
 export function selectFacebookMediaAsset(post: SocialPostPayload): {
