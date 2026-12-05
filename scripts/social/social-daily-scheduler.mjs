@@ -1,19 +1,25 @@
 #!/usr/bin/env node
 /**
  * I WILL GLOBAL INSURANCE & FINANCIAL SERVICES (IWG)
- * 24/7 DAILY 5-POST SOCIAL MEDIA SCHEDULER (ARIZONA TIME / America/Phoenix)
+ * 24/7 DAILY 5-POST SOCIAL MEDIA SCHEDULER + GENETIC EVOLUTION & VELOCITY BOOSTER
+ * (America/Phoenix MST, UTC-7 year-round)
  *
  * Publishes 5 compliance-checked posts every single day to:
  *   - Facebook:  https://www.facebook.com/IWGIAHealthCareAgent
  *   - Instagram: https://www.instagram.com/iwillglobal/
  *
- * Daily Slots (America/Phoenix MST, UTC-7 year-round):
+ * Daily Slots (America/Phoenix MST):
  *   1. 7:30 AM MST
  *   2. 11:30 AM MST
  *   3. 3:00 PM MST
  *   4. 6:30 PM MST
  *   5. 8:00 PM MST
- *   + 11:00 PM MST Nightly Self-Optimization Loop
+ *   + Every 2 minutes during first 60 minutes after any post publishes (Velocity Booster!)
+ *   + Every 5 minutes normal comment harvesting -> CRM hot leads
+ *   + Every 30 minutes Meta Insights + Retention Drop-Off Auto-Correction
+ *   + Every 12 hours Real Caller Question Mining from Sarah / CRM
+ *   + 11:00 PM MST Nightly Social Optimization Loop
+ *   + 11:30 PM MST Nightly Gemini 2.5 Pro Growth Post-Mortem + Genetic Evolution
  */
 
 import fs from 'node:fs';
@@ -33,6 +39,8 @@ import {
 } from '../../server/src/social/InstagramPublisher.ts';
 import { harvestMetaCommentsOnce } from '../../src/media-engine/leadHarvester.ts';
 import { pollMetaInsightsSnapshots, runNightlyGrowthPostMortem } from '../../src/media-engine/learner.ts';
+import { ensureSeededHookGenes } from '../../src/media-engine/strategist.ts';
+import { mineCallerQuestions } from '../../src/media-engine/callerMiner.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -80,11 +88,23 @@ const SLOT_MINUTES_MST = {
 let lastOptimizedDate = '';
 let lastNightlyPostMortemDate = '';
 let lastInsightsPollMs = 0;
+let lastCallerMineMs = 0;
+let lastCommentHarvestMs = 0;
+let lastPublishedAtMs = 0;
 let lastMissingTokenWarnMs = 0;
+let genesSeeded = false;
 
 async function tick() {
   hydrateEnv();
   fs.mkdirSync(QUEUE_DIR, { recursive: true });
+
+  if (!genesSeeded) {
+    genesSeeded = true;
+    try {
+      const genes = await ensureSeededHookGenes();
+      console.log(`[Social Scheduler] Genetic Hook Pool active: ${genes.length} genes loaded.`);
+    } catch {}
+  }
 
   const todayMst = SocialOptimizationLoop.getTodayDateMst();
   const nowMinutes = getArizonaNowMinutes();
@@ -118,6 +138,7 @@ async function tick() {
         try {
           const fbRes = await publishPostToFacebook(post);
           if (!fbRes.skipped) {
+            if (fbRes.ok) lastPublishedAtMs = Date.now();
             console.log(
               `[Social Scheduler] Facebook (${post.slot_time_mst}): ${fbRes.ok ? `PUBLISHED ${fbRes.facebookPostId}` : `ERROR ${fbRes.reason}`}`
             );
@@ -130,6 +151,7 @@ async function tick() {
         try {
           const igRes = await publishPostToInstagram(post);
           if (!igRes.skipped) {
+            if (igRes.ok) lastPublishedAtMs = Date.now();
             console.log(
               `[Social Scheduler] Instagram (${post.slot_time_mst}): ${igRes.ok ? `PUBLISHED ${igRes.instagramMediaId}` : `ERROR ${igRes.reason}`}`
             );
@@ -141,20 +163,43 @@ async function tick() {
     }
   }
 
-  // Every 5-minute tick: Harvest Facebook & Instagram comments -> CRM hot leads
-  try {
-    const h = await harvestMetaCommentsOnce();
-    if (h.repliedComments > 0 || h.leadsCreated > 0) {
-      console.log(`[Social Scheduler] Lead Harvester: checked=${h.checkedPosts}, replies=${h.repliedComments}, hotLeads=${h.leadsCreated}`);
-    }
-  } catch {}
+  // First-60-Minute Algorithmic Velocity Booster:
+  // Poll comments every 2 minutes during the first 60 minutes after any post publishes, and every 5 minutes thereafter!
+  const inVelocityWindow = lastPublishedAtMs > 0 && Date.now() - lastPublishedAtMs < 60 * 60 * 1000;
+  const harvestIntervalMs = inVelocityWindow ? 2 * 60 * 1000 : 5 * 60 * 1000;
+  if (Date.now() - lastCommentHarvestMs >= harvestIntervalMs - 5000) {
+    lastCommentHarvestMs = Date.now();
+    try {
+      const h = await harvestMetaCommentsOnce();
+      if (h.repliedComments > 0 || h.leadsCreated > 0) {
+        console.log(
+          `[Social Scheduler] Lead Harvester (${inVelocityWindow ? '2-min Velocity Window' : '5-min Standard'}): checked=${h.checkedPosts}, replies=${h.repliedComments}, hotLeads=${h.leadsCreated}`
+        );
+      }
+    } catch {}
+  }
 
-  // Every 30 minutes: Poll Meta Insights API -> social_engagement_snapshots
+  // Every 12 hours: Mine anonymized real caller questions from Sarah / CRM
+  if (Date.now() - lastCallerMineMs > 12 * 60 * 60 * 1000) {
+    lastCallerMineMs = Date.now();
+    try {
+      const mined = await mineCallerQuestions(true);
+      console.log(
+        `[Social Scheduler] Caller Question Miner: scanned=${mined.rawSnippetsFound} snippets, activeQuestions=${mined.questions.length}`
+      );
+    } catch {}
+  }
+
+  // Every 30 minutes: Poll Meta Insights API + Retention Drop-Off Auto-Correction
   if (Date.now() - lastInsightsPollMs > 30 * 60 * 1000) {
     lastInsightsPollMs = Date.now();
     try {
       const ins = await pollMetaInsightsSnapshots();
-      if (ins.polled > 0) console.log(`[Social Scheduler] Insights Poller: captured ${ins.polled} snapshots.`);
+      if (ins.polled > 0) {
+        console.log(
+          `[Social Scheduler] Insights Poller: captured=${ins.polled} snapshots, retentionCorrections=${ins.retentionCorrections}`
+        );
+      }
     } catch {}
   }
 
@@ -164,20 +209,23 @@ async function tick() {
     SocialOptimizationLoop.executeNightlyOptimization();
   }
 
-  // 11:30 PM MST Nightly Gemini 2.5 Pro Growth Post-Mortem -> social_winning_playbook
+  // 11:30 PM MST Nightly Gemini 2.5 Pro Growth Post-Mortem + Genetic Evolution
   if (nowMinutes >= 23 * 60 + 30 && lastNightlyPostMortemDate !== todayMst) {
     lastNightlyPostMortemDate = todayMst;
     try {
       const evo = await runNightlyGrowthPostMortem();
-      console.log(`[Social Scheduler] Nightly Post-Mortem: promoted=${evo.promoted} (${evo.summary})`);
+      console.log(
+        `[Social Scheduler] Nightly Evolution: rulesPromoted=${evo.promoted}, genesPromoted=${evo.genesPromoted}, graveyarded=${evo.genesGraveyarded} (${evo.summary})`
+      );
     } catch {}
   }
 }
 
 console.log(
-  `[Social Scheduler] Started 24/7 5x/day scheduler (America/Phoenix) -> Facebook: ${FACEBOOK_PAGE_URL} | Instagram: ${INSTAGRAM_URL}`
+  `[Social Scheduler] Started 24/7 Genetic Evolution & Velocity Scheduler (America/Phoenix) -> Facebook: ${FACEBOOK_PAGE_URL} | Instagram: ${INSTAGRAM_URL}`
 );
 void tick();
+// Base 2-minute heartbeat supports the 2-minute First-60-Min Algorithmic Velocity Booster cleanly
 setInterval(() => {
   tick().catch((err) => console.error('[Social Scheduler Error]', err?.message || err));
-}, 5 * 60 * 1000);
+}, 2 * 60 * 1000);

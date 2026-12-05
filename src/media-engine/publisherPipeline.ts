@@ -5,7 +5,7 @@
  */
 
 import crypto from 'node:crypto';
-import { insert } from '../../server/src/db/index.ts';
+import { insert, q } from '../../server/src/db/index.ts';
 import {
   FACEBOOK_PAGE_URL,
   getFacebookPageAccessToken,
@@ -16,7 +16,8 @@ import {
   getInstagramAccessToken,
   resolveInstagramAccountId,
 } from '../../server/src/social/InstagramPublisher.ts';
-import { generateViralStrategyBrief, type RevenuePillar } from './strategist.ts';
+import { generateViralStrategyBrief, type EvolutionLane, type RevenuePillar } from './strategist.ts';
+import type { JuryRoundResult } from './viralJury.ts';
 import { renderEditorialImage, renderShortFormReel } from './studio/mediaStudio.ts';
 
 const GRAPH = 'https://graph.facebook.com/v21.0';
@@ -29,8 +30,14 @@ export interface ViralPublishRunResult {
   trackingUrl: string;
   pillar: RevenuePillar;
   format: 'editorial_image' | 'reel_video' | 'carousel';
+  evolutionLane: EvolutionLane;
+  geneId: string;
+  generationNum: number;
+  commentKeyword: string;
   headline: string;
   criticScore: number;
+  criticNotes: string;
+  juryRounds: JuryRoundResult[];
   qualityScore: number;
   localMediaPath: string;
   publicMediaUrl: string;
@@ -53,9 +60,10 @@ async function isUrlReachableByMeta(url: string): Promise<boolean> {
 export async function generateAndPublishViralPost(options: {
   pillar?: RevenuePillar;
   format?: 'editorial_image' | 'reel_video' | 'carousel';
+  lane?: EvolutionLane;
 } = {}): Promise<ViralPublishRunResult> {
   const format = options.format || 'editorial_image';
-  const brief = await generateViralStrategyBrief({ pillar: options.pillar, format });
+  const brief = await generateViralStrategyBrief({ pillar: options.pillar, format, lane: options.lane });
   const slug = `${brief.trackingCode}-${Date.now().toString(36)}`;
 
   let localMediaPath = '';
@@ -143,8 +151,9 @@ export async function generateAndPublishViralPost(options: {
         fbResult.postId = postId;
         const cleanPostId = postId.includes('_') ? postId.split('_')[1] : postId;
         fbResult.permalink = `https://www.facebook.com/${pageId}/posts/${cleanPostId}`;
+        const fbRecordId = `scp-${crypto.randomBytes(5).toString('hex')}`;
         await insert('social_campaigns_posts', {
-          id: `scp-${crypto.randomBytes(5).toString('hex')}`,
+          id: fbRecordId,
           platform: 'facebook',
           format,
           pillar: brief.pillar,
@@ -161,6 +170,10 @@ export async function generateAndPublishViralPost(options: {
           quality_gate_score: qualityScore,
           status: 'published',
         }).catch(() => {});
+        await q('UPDATE social_post_critiques SET post_id = $1 WHERE tracking_code = $2 AND post_id IS NULL', [
+          fbRecordId,
+          brief.trackingCode,
+        ]).catch(() => {});
       }
     } catch (err: any) {
       fbResult.error = err?.message || String(err);
@@ -278,8 +291,14 @@ export async function generateAndPublishViralPost(options: {
     trackingUrl: brief.trackingUrl,
     pillar: brief.pillar,
     format,
+    evolutionLane: brief.evolutionLane,
+    geneId: brief.geneId,
+    generationNum: brief.generationNum,
+    commentKeyword: brief.commentKeyword,
     headline: brief.headline,
     criticScore: brief.criticScore,
+    criticNotes: brief.criticNotes,
+    juryRounds: brief.juryRounds,
     qualityScore,
     localMediaPath,
     publicMediaUrl: metaFetchUrl,

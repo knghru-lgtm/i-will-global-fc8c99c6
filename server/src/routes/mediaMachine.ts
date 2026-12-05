@@ -7,7 +7,7 @@ import { Router } from 'express';
 import type { Request, Response } from 'express';
 import crypto from 'node:crypto';
 import { q, insert } from '../db/index.ts';
-import { ensureBaselinePlaybook, type RevenuePillar } from '../../../src/media-engine/strategist.ts';
+import { ensureBaselinePlaybook, ensureSeededHookGenes, type EvolutionLane, type RevenuePillar } from '../../../src/media-engine/strategist.ts';
 import { generateAndPublishViralPost } from '../../../src/media-engine/publisherPipeline.ts';
 import { harvestMetaCommentsOnce } from '../../../src/media-engine/leadHarvester.ts';
 import { pollMetaInsightsSnapshots, runNightlyGrowthPostMortem } from '../../../src/media-engine/learner.ts';
@@ -22,6 +22,10 @@ export const publicTrackingRouter = Router();
 mediaMachineRouter.get('/overview', async (_req: Request, res: Response) => {
   try {
     const playbook = await ensureBaselinePlaybook();
+    const genes = await ensureSeededHookGenes();
+    const critiquesRes = await q(
+      'SELECT * FROM social_post_critiques ORDER BY created_at DESC LIMIT 30'
+    ).catch(() => ({ rows: [] as any[] }));
     const postsRes = await q(
       `SELECT p.*,
         COALESCE((SELECT impressions FROM social_engagement_snapshots s WHERE s.post_id = p.id ORDER BY s.checked_at DESC LIMIT 1), 0) AS impressions,
@@ -46,11 +50,23 @@ mediaMachineRouter.get('/overview', async (_req: Request, res: Response) => {
       ok: true,
       posts: postsRes.rows,
       playbook,
+      genes,
+      critiques: critiquesRes.rows,
       summary: {
         totalPosts: postsRes.rows.length,
         totalAttributedLeads: Number(leadsRes.rows?.[0]?.total_leads || 0),
         activeRules: playbook.length,
+        totalGenes: genes.length,
+        championGenes: genes.filter((g) => g.status === 'champion').length,
+        challengerGenes: genes.filter((g) => g.status === 'challenger').length,
+        graveyardGenes: genes.filter((g) => g.status === 'graveyard').length,
         scheduleMst: ['7:30 AM MST', '11:30 AM MST', '3:00 PM MST', '6:30 PM MST', '8:00 PM MST'],
+        evolutionSchedule: {
+          velocityBooster: 'Every 2 min for first 60 min after publish (5 min standard)',
+          callerQuestionMining: 'Every 12 hours (Sarah + CRM)',
+          insightsAndRetentionCorrection: 'Every 30 minutes',
+          nightlyGeneticEvolution: '11:30 PM MST daily',
+        },
       },
     });
   } catch (err: any) {
@@ -66,7 +82,8 @@ mediaMachineRouter.post('/publish-now', async (req: Request, res: Response) => {
   try {
     const pillar = req.body?.pillar as RevenuePillar | undefined;
     const format = (req.body?.format as 'editorial_image' | 'reel_video' | 'carousel') || 'editorial_image';
-    const result = await generateAndPublishViralPost({ pillar, format });
+    const lane = req.body?.lane as EvolutionLane | undefined;
+    const result = await generateAndPublishViralPost({ pillar, format, lane });
     return res.json(result);
   } catch (err: any) {
     return res.status(500).json({ ok: false, error: err?.message || String(err) });

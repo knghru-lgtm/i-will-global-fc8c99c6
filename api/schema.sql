@@ -448,4 +448,40 @@ CREATE INDEX IF NOT EXISTS idx_social_posts_tracking ON social_campaigns_posts(t
 CREATE INDEX IF NOT EXISTS idx_social_snaps_post ON social_engagement_snapshots(post_id, checked_at DESC);
 CREATE INDEX IF NOT EXISTS idx_social_leads_post ON social_attributed_leads(post_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_social_leads_code ON social_attributed_leads(tracking_code);
+
+-- ============================================================================
+-- GENETIC CREATIVE EVOLUTION, DEAD ANGLES GRAVEYARD & 3-AGENT VIRAL JURY
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS social_hook_genes (
+  id TEXT PRIMARY KEY,
+  hook_formula TEXT NOT NULL,
+  visual_layout TEXT NOT NULL,
+  pacing_wpm INTEGER NOT NULL DEFAULT 155,
+  cta_style TEXT NOT NULL DEFAULT 'comment_keyword_plus_call',
+  generation_num INTEGER NOT NULL DEFAULT 1,
+  avg_hold_rate REAL NOT NULL DEFAULT 65.0,
+  share_save_rate REAL NOT NULL DEFAULT 4.5,
+  lead_conversion_rate REAL NOT NULL DEFAULT 1.8,
+  bottom_30_strikes INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'champion' CHECK (status IN ('champion', 'challenger', 'graveyard')),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS social_post_critiques (
+  id TEXT PRIMARY KEY,
+  post_id TEXT REFERENCES social_campaigns_posts(id) ON DELETE SET NULL,
+  tracking_code TEXT NOT NULL,
+  gene_id TEXT REFERENCES social_hook_genes(id) ON DELETE SET NULL,
+  iteration INTEGER NOT NULL DEFAULT 1,
+  scroller_score REAL NOT NULL DEFAULT 0,
+  art_director_score REAL NOT NULL DEFAULT 0,
+  broker_compliance_score REAL NOT NULL DEFAULT 0,
+  overall_min_score REAL NOT NULL DEFAULT 0,
+  passed BOOLEAN NOT NULL DEFAULT FALSE,
+  feedback_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_social_genes_status ON social_hook_genes(status, generation_num DESC);
+CREATE INDEX IF NOT EXISTS idx_social_critiques_code ON social_post_critiques(tracking_code, iteration ASC);
 CREATE INDEX IF NOT EXISTS idx_social_playbook_active ON social_winning_playbook(dimension, active, win_rate_lift DESC);
