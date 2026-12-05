@@ -17,9 +17,16 @@ import { createRequire } from 'node:module';
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
+const REPO_ROOT =
+  path.basename(__dirname) === 'api'
+    ? path.resolve(__dirname, '..')
+    : path.resolve(__dirname, '..', '..', '..');
 export const PUBLIC_MEDIA_DIR = path.join(REPO_ROOT, 'server', 'public', 'media');
-fs.mkdirSync(PUBLIC_MEDIA_DIR, { recursive: true });
+try {
+  fs.mkdirSync(PUBLIC_MEDIA_DIR, { recursive: true });
+} catch {
+  // ignore if read-only
+}
 
 export const LOCKED_NARRATOR_VOICE = 'Vindemiatrix' as const;
 

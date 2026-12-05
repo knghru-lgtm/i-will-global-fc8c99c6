@@ -19023,9 +19023,12 @@ import { fileURLToPath as fileURLToPath7 } from "node:url";
 import { createRequire } from "node:module";
 var execFileAsync2 = promisify2(execFile2);
 var __dirname5 = path12.dirname(fileURLToPath7(import.meta.url));
-var REPO_ROOT5 = path12.resolve(__dirname5, "..", "..", "..");
+var REPO_ROOT5 = path12.basename(__dirname5) === "api" ? path12.resolve(__dirname5, "..") : path12.resolve(__dirname5, "..", "..", "..");
 var PUBLIC_MEDIA_DIR = path12.join(REPO_ROOT5, "server", "public", "media");
-fs6.mkdirSync(PUBLIC_MEDIA_DIR, { recursive: true });
+try {
+  fs6.mkdirSync(PUBLIC_MEDIA_DIR, { recursive: true });
+} catch {
+}
 var LOCKED_NARRATOR_VOICE = "Vindemiatrix";
 function getGeminiApiKey() {
   return String(
