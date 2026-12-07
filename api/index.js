@@ -5226,7 +5226,7 @@ async function createFullCrmBackupSnapshot(options) {
   const stamp = createdAt.replace(/[:.]/g, "-");
   const backupId = `iwg-cloud-backup-${stamp}`;
   const payloadJson = JSON.stringify(tables);
-  const sha256 = createHash2("sha256").update(payloadJson).digest("hex");
+  const sha2562 = createHash2("sha256").update(payloadJson).digest("hex");
   return {
     schema_version: "2026.11-google-cloud-v1",
     backup_id: backupId,
@@ -5239,7 +5239,7 @@ async function createFullCrmBackupSnapshot(options) {
     total_rows: totalRows,
     inbound_leads_count: inboundLeadsCount,
     row_counts: rowCounts,
-    sha256,
+    sha256: sha2562,
     tables
   };
 }
@@ -10623,8 +10623,8 @@ import net from "node:net";
 import os from "node:os";
 import { WebSocketServer } from "ws";
 import { existsSync as existsSync7, readFileSync as readFileSync7 } from "node:fs";
-import path16 from "node:path";
-import { fileURLToPath as fileURLToPath11 } from "node:url";
+import path17 from "node:path";
+import { fileURLToPath as fileURLToPath12 } from "node:url";
 
 // server/src/routes/records.ts
 init_db();
@@ -22661,10 +22661,1347 @@ tokenVaultAdminRouter.post("/refresh-now", async (_req, res) => {
   }
 });
 
+// server/src/routes/universalVaultV1.ts
+init_config();
+init_db();
+import { Router as Router12 } from "express";
+import jwt3 from "jsonwebtoken";
+import bcrypt3 from "bcryptjs";
+
+// src/universal-vault/envelopeCrypto.ts
+init_db();
+import crypto11 from "node:crypto";
+import fs10 from "node:fs";
+import path16 from "node:path";
+import { fileURLToPath as fileURLToPath11 } from "node:url";
+var __dirname9 = path16.dirname(fileURLToPath11(import.meta.url));
+var UNIVERSAL_VAULT_ROOT = path16.basename(__dirname9) === "api" ? path16.resolve(__dirname9, "..") : path16.resolve(__dirname9, "..", "..");
+var PUBLIC_CLOUD_BASE_URL = "https://voice.iwillglobal.com";
+var PLAN_QUOTAS = {
+  starter: { monthlyQuota: 25e3, ratePerMin: 60, priceUsd: 29 },
+  growth: { monthlyQuota: 25e4, ratePerMin: 300, priceUsd: 99 },
+  enterprise: { monthlyQuota: 2e6, ratePerMin: 2e3, priceUsd: 399 },
+  internal_root: { monthlyQuota: 999999999, ratePerMin: 1e4, priceUsd: 0 }
+};
+function asRows2(res) {
+  if (Array.isArray(res)) return res;
+  if (Array.isArray(res?.rows)) return res.rows;
+  return [];
+}
+function ensureMasterKekHex() {
+  const existing = String(process.env.VAULT_MASTER_KEK_HEX || "").trim();
+  if (/^[0-9a-fA-F]{64}$/.test(existing)) return existing;
+  const envPath = path16.join(UNIVERSAL_VAULT_ROOT, ".env");
+  try {
+    if (fs10.existsSync(envPath)) {
+      const raw = fs10.readFileSync(envPath, "utf8");
+      const m = raw.match(/^VAULT_MASTER_KEK_HEX=["']?([0-9a-fA-F]{64})["']?$/m);
+      if (m) {
+        process.env.VAULT_MASTER_KEK_HEX = m[1];
+        return m[1];
+      }
+    }
+  } catch {
+  }
+  const generated = crypto11.randomBytes(32).toString("hex");
+  process.env.VAULT_MASTER_KEK_HEX = generated;
+  try {
+    fs10.appendFileSync(envPath, `
+VAULT_MASTER_KEK_HEX="${generated}"
+`, "utf8");
+    try {
+      fs10.chmodSync(envPath, 384);
+    } catch {
+    }
+  } catch {
+  }
+  return generated;
+}
+function sha256(val) {
+  return crypto11.createHash("sha256").update(val, "utf8").digest("hex");
+}
+function aesGcmEncrypt(plaintext, key32) {
+  const iv = crypto11.randomBytes(12);
+  const cipher = crypto11.createCipheriv("aes-256-gcm", key32, iv);
+  const enc = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  return {
+    ciphertextB64: enc.toString("base64"),
+    ivHex: iv.toString("hex"),
+    tagHex: cipher.getAuthTag().toString("hex")
+  };
+}
+function aesGcmDecrypt(ciphertextB64, ivHex, tagHex, key32) {
+  const decipher = crypto11.createDecipheriv("aes-256-gcm", key32, Buffer.from(ivHex, "hex"));
+  decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+  return Buffer.concat([decipher.update(Buffer.from(ciphertextB64, "base64")), decipher.final()]);
+}
+function generateWrappedTenantDek() {
+  const kek = Buffer.from(ensureMasterKekHex(), "hex");
+  const plainDek = crypto11.randomBytes(32);
+  const wrapped = aesGcmEncrypt(plainDek, kek);
+  return {
+    plainDek,
+    encrypted_dek: wrapped.ciphertextB64,
+    dek_iv_hex: wrapped.ivHex,
+    dek_tag_hex: wrapped.tagHex
+  };
+}
+function unwrapTenantDek(encrypted_dek, dek_iv_hex, dek_tag_hex) {
+  const kek = Buffer.from(ensureMasterKekHex(), "hex");
+  return aesGcmDecrypt(encrypted_dek, dek_iv_hex, dek_tag_hex, kek);
+}
+function encryptWithTenantDek(payload, plainDek) {
+  const enc = aesGcmEncrypt(Buffer.from(JSON.stringify(payload), "utf8"), plainDek);
+  return {
+    encrypted_secret: enc.ciphertextB64,
+    secret_iv_hex: enc.ivHex,
+    secret_tag_hex: enc.tagHex
+  };
+}
+function decryptWithTenantDek(encrypted_secret, secret_iv_hex, secret_tag_hex, plainDek) {
+  const buf = aesGcmDecrypt(encrypted_secret, secret_iv_hex, secret_tag_hex, plainDek);
+  return JSON.parse(buf.toString("utf8"));
+}
+async function getTenantById(tenantId) {
+  const rows = asRows2(await q("SELECT * FROM vault_tenants WHERE id = $1 LIMIT 1", [tenantId]).catch(() => []));
+  return rows[0] || null;
+}
+async function getTenantBySlug(slug) {
+  const rows = asRows2(await q("SELECT * FROM vault_tenants WHERE slug = $1 LIMIT 1", [slug]).catch(() => []));
+  return rows[0] || null;
+}
+async function upsertTenantConnection(params) {
+  const tenant = await getTenantById(params.tenantId);
+  if (!tenant) throw new Error(`Tenant ${params.tenantId} not found`);
+  const dek = unwrapTenantDek(tenant.encrypted_dek, tenant.dek_iv_hex, tenant.dek_tag_hex);
+  const enc = encryptWithTenantDek(params.secretPayload, dek);
+  const connId = `vconn_${tenant.slug.replace(/[^a-z0-9]/g, "").slice(0, 8)}_${params.provider.replace(/[^a-z0-9]/g, "")}_${crypto11.randomBytes(3).toString("hex")}`;
+  await q(
+    `INSERT INTO vault_provider_connections
+       (id, tenant_id, provider, display_name, auth_type, base_url, encrypted_secret, secret_iv_hex, secret_tag_hex,
+        byo_oauth_client_id, scopes, expires_at, health_status, last_verified_at, last_error, ai_diagnosis, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13,now(),$14,$15,now())
+     ON CONFLICT (tenant_id, provider) DO UPDATE SET
+       display_name = EXCLUDED.display_name,
+       auth_type = EXCLUDED.auth_type,
+       base_url = COALESCE(EXCLUDED.base_url, vault_provider_connections.base_url),
+       encrypted_secret = EXCLUDED.encrypted_secret,
+       secret_iv_hex = EXCLUDED.secret_iv_hex,
+       secret_tag_hex = EXCLUDED.secret_tag_hex,
+       byo_oauth_client_id = COALESCE(EXCLUDED.byo_oauth_client_id, vault_provider_connections.byo_oauth_client_id),
+       scopes = EXCLUDED.scopes,
+       expires_at = EXCLUDED.expires_at,
+       health_status = EXCLUDED.health_status,
+       last_verified_at = now(),
+       last_error = EXCLUDED.last_error,
+       ai_diagnosis = EXCLUDED.ai_diagnosis,
+       updated_at = now()`,
+    [
+      connId,
+      params.tenantId,
+      params.provider,
+      params.displayName,
+      params.authType,
+      params.baseUrl || null,
+      enc.encrypted_secret,
+      enc.secret_iv_hex,
+      enc.secret_tag_hex,
+      params.byoOauthClientId || null,
+      JSON.stringify(params.scopes || []),
+      params.expiresAt || null,
+      params.healthStatus || "healthy",
+      params.lastError || null,
+      params.aiDiagnosis || null
+    ]
+  );
+  const saved = asRows2(
+    await q("SELECT id FROM vault_provider_connections WHERE tenant_id = $1 AND provider = $2 LIMIT 1", [
+      params.tenantId,
+      params.provider
+    ])
+  );
+  if (params.hotSyncIfInternalRoot && tenant.plan_tier === "internal_root") {
+    hotSyncInternalRootEnv(params.provider, params.secretPayload);
+  }
+  return { id: saved[0]?.id || connId };
+}
+async function getDecryptedTenantConnection(tenantId, provider) {
+  const tenant = await getTenantById(tenantId);
+  if (!tenant) return null;
+  const rows = asRows2(
+    await q("SELECT * FROM vault_provider_connections WHERE tenant_id = $1 AND provider = $2 LIMIT 1", [
+      tenantId,
+      provider
+    ]).catch(() => [])
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const dek = unwrapTenantDek(tenant.encrypted_dek, tenant.dek_iv_hex, tenant.dek_tag_hex);
+  const secret = decryptWithTenantDek(row.encrypted_secret, row.secret_iv_hex, row.secret_tag_hex, dek);
+  const scopes = Array.isArray(row.scopes) ? row.scopes : JSON.parse(String(row.scopes || "[]"));
+  return {
+    id: row.id,
+    tenant_id: row.tenant_id,
+    provider: row.provider,
+    display_name: row.display_name,
+    auth_type: row.auth_type,
+    base_url: row.base_url,
+    scopes,
+    expires_at: row.expires_at ? new Date(row.expires_at).toISOString() : null,
+    health_status: row.health_status,
+    secret
+  };
+}
+function upsertEnvVar(key, value) {
+  if (!value) return;
+  const envPath = path16.join(UNIVERSAL_VAULT_ROOT, ".env");
+  try {
+    let raw = fs10.existsSync(envPath) ? fs10.readFileSync(envPath, "utf8") : "";
+    const line = `${key}="${value.replace(/"/g, '\\"')}"`;
+    const re = new RegExp(`^${key}=.*$`, "m");
+    raw = re.test(raw) ? raw.replace(re, line) : `${raw.trimEnd()}
+${line}
+`;
+    fs10.writeFileSync(envPath, raw, "utf8");
+    try {
+      fs10.chmodSync(envPath, 384);
+    } catch {
+    }
+    process.env[key] = value;
+  } catch {
+  }
+}
+function hotSyncInternalRootEnv(provider, payload) {
+  if (provider === "meta" && payload.access_token) {
+    upsertEnvVar("FACEBOOK_PAGE_ACCESS_TOKEN", String(payload.access_token));
+    upsertEnvVar("INSTAGRAM_ACCESS_TOKEN", String(payload.access_token));
+  } else if (provider === "instagram" && payload.access_token) {
+    upsertEnvVar("INSTAGRAM_ACCESS_TOKEN", String(payload.access_token));
+  } else if (provider === "gemini" && payload.api_key) {
+    upsertEnvVar("GEMINI_API_KEY", String(payload.api_key));
+    upsertEnvVar("GOOGLE_GENAI_API_KEY", String(payload.api_key));
+  } else if (provider === "google_workspace") {
+    if (payload.access_token) upsertEnvVar("GOOGLE_ACCESS_TOKEN", String(payload.access_token));
+    if (payload.refresh_token) upsertEnvVar("GOOGLE_REFRESH_TOKEN", String(payload.refresh_token));
+  } else if (provider === "youtube") {
+    if (payload.access_token) upsertEnvVar("YOUTUBE_ACCESS_TOKEN", String(payload.access_token));
+    if (payload.refresh_token) upsertEnvVar("YOUTUBE_REFRESH_TOKEN", String(payload.refresh_token));
+  }
+}
+async function mintTenantUniversalToken(params) {
+  const existing = asRows2(
+    await q("SELECT * FROM vault_universal_tokens WHERE tenant_id = $1 AND label = $2 AND active = TRUE LIMIT 1", [
+      params.tenantId,
+      params.label
+    ]).catch(() => [])
+  );
+  if (existing[0] && !params.rotateIfExists) {
+    return { rawToken: null, record: existing[0], alreadyExisted: true };
+  }
+  const envPrefix = params.environment || "live";
+  const rawToken = `univ_${envPrefix}_${crypto11.randomBytes(24).toString("hex")}`;
+  const tokenPrefix = rawToken.slice(0, 18);
+  const tokenHash = sha256(rawToken);
+  const providers = params.allowedProviders?.length ? params.allowedProviders : ["*"];
+  const methods = params.allowedMethods?.length ? params.allowedMethods : ["GET", "POST", "PUT", "PATCH", "DELETE"];
+  const rpm = params.rateLimitPerMin || 120;
+  if (existing[0]) {
+    await q(
+      `UPDATE vault_universal_tokens
+       SET token_prefix = $2, token_hash = $3, allowed_providers = $4::jsonb, allowed_methods = $5::jsonb,
+           rate_limit_per_min = $6, active = TRUE
+       WHERE id = $1`,
+      [existing[0].id, tokenPrefix, tokenHash, JSON.stringify(providers), JSON.stringify(methods), rpm]
+    );
+    const updated = asRows2(await q("SELECT * FROM vault_universal_tokens WHERE id = $1", [existing[0].id]));
+    return { rawToken, record: updated[0], alreadyExisted: false };
+  }
+  const id = `utok_${crypto11.randomBytes(5).toString("hex")}`;
+  await q(
+    `INSERT INTO vault_universal_tokens
+       (id, tenant_id, label, environment, token_prefix, token_hash, allowed_providers, allowed_methods, rate_limit_per_min, active, created_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,TRUE,now())`,
+    [id, params.tenantId, params.label, envPrefix, tokenPrefix, tokenHash, JSON.stringify(providers), JSON.stringify(methods), rpm]
+  );
+  const inserted = asRows2(await q("SELECT * FROM vault_universal_tokens WHERE id = $1", [id]));
+  return { rawToken, record: inserted[0], alreadyExisted: false };
+}
+async function verifyTenantUniversalToken(rawToken) {
+  const clean = String(rawToken || "").trim();
+  if (!/^univ_(live|test|iwg)_[0-9a-f]+$/i.test(clean)) {
+    return { ok: false, error: "Invalid universal token format (expected univ_live_..., univ_test_..., or univ_iwg_...)" };
+  }
+  const hash = sha256(clean);
+  const rows = asRows2(
+    await q("SELECT * FROM vault_universal_tokens WHERE token_hash = $1 AND active = TRUE LIMIT 1", [hash]).catch(() => [])
+  );
+  const token = rows[0];
+  if (!token) return { ok: false, error: "Universal token not found or revoked" };
+  const tenant = await getTenantById(token.tenant_id);
+  if (!tenant) return { ok: false, error: "Associated tenant not found" };
+  await q("UPDATE vault_universal_tokens SET last_used_at = now() WHERE id = $1", [token.id]).catch(() => {
+  });
+  return {
+    ok: true,
+    token: {
+      ...token,
+      allowed_providers: Array.isArray(token.allowed_providers) ? token.allowed_providers : JSON.parse(String(token.allowed_providers || '["*"]')),
+      allowed_methods: Array.isArray(token.allowed_methods) ? token.allowed_methods : JSON.parse(String(token.allowed_methods || '["GET","POST","PUT","PATCH","DELETE"]'))
+    },
+    tenant
+  };
+}
+
+// src/universal-vault/tenantBootstrap.ts
+init_db();
+import crypto12 from "node:crypto";
+import bcrypt2 from "bcryptjs";
+var INTERNAL_ROOT_SLUG = "iwg-internal";
+async function createTenantWorkspace(params) {
+  ensureMasterKekHex();
+  const cleanSlug = params.slug.trim().toLowerCase().replace(/[^a-z0-9-]/g, "-");
+  const existing = await getTenantBySlug(cleanSlug);
+  if (existing) {
+    return { tenant: existing, member: null, created: false };
+  }
+  const tier = params.planTier || "starter";
+  const limits = PLAN_QUOTAS[tier] || PLAN_QUOTAS.starter;
+  const wrapped = generateWrappedTenantDek();
+  const tenantId = cleanSlug === INTERNAL_ROOT_SLUG ? "tenant_0_iwg_internal" : `ten_${crypto12.randomBytes(5).toString("hex")}`;
+  await q(
+    `INSERT INTO vault_tenants
+       (id, slug, name, plan_tier, monthly_quota, rate_limit_per_min, encrypted_dek, dek_iv_hex, dek_tag_hex, owner_email, created_at, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now(),now())`,
+    [
+      tenantId,
+      cleanSlug,
+      params.name,
+      tier,
+      limits.monthlyQuota,
+      limits.ratePerMin,
+      wrapped.encrypted_dek,
+      wrapped.dek_iv_hex,
+      wrapped.dek_tag_hex,
+      params.ownerEmail.toLowerCase()
+    ]
+  );
+  let member = null;
+  if (params.ownerEmail && params.password) {
+    const memberId = `vmem_${crypto12.randomBytes(5).toString("hex")}`;
+    const passHash = bcrypt2.hashSync(params.password, 10);
+    await q(
+      `INSERT INTO vault_tenant_members (id, tenant_id, email, password_hash, name, role, created_at)
+       VALUES ($1,$2,$3,$4,$5,'owner',now())
+       ON CONFLICT (email) DO NOTHING`,
+      [memberId, tenantId, params.ownerEmail.toLowerCase(), passHash, params.ownerName || params.name]
+    );
+    const mRows = asRows2(await q("SELECT id, tenant_id, email, name, role FROM vault_tenant_members WHERE email = $1", [params.ownerEmail.toLowerCase()]));
+    member = mRows[0] || null;
+  }
+  const tenant = await getTenantBySlug(cleanSlug);
+  return { tenant, member, created: true };
+}
+async function bootstrapInternalRootTenant(rotateMasterToken = false) {
+  const { tenant } = await createTenantWorkspace({
+    slug: INTERNAL_ROOT_SLUG,
+    name: "I Will Global LLC",
+    planTier: "internal_root",
+    ownerEmail: "king@iwillglobal.com",
+    ownerName: "King Amen Ra"
+  });
+  const tenantId = tenant.id;
+  const seededConnections = [];
+  const fbToken = String(process.env.FACEBOOK_PAGE_ACCESS_TOKEN || "").trim();
+  if (fbToken) {
+    await upsertTenantConnection({
+      tenantId,
+      provider: "meta",
+      displayName: "Meta Graph API (Facebook Page + IG)",
+      authType: "oauth2",
+      baseUrl: "https://graph.facebook.com/v21.0",
+      secretPayload: {
+        access_token: fbToken,
+        page_id: String(process.env.FACEBOOK_PAGE_ID || "107201877374484"),
+        ig_account_id: String(process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID || "17841422862447554"),
+        app_id: String(process.env.META_APP_ID || "1691454712578082"),
+        app_secret: String(process.env.META_APP_SECRET || "")
+      },
+      scopes: ["pages_show_list", "pages_read_engagement", "pages_manage_posts", "instagram_basic", "instagram_content_publish", "leads_retrieval"],
+      expiresAt: null,
+      healthStatus: "healthy"
+    });
+    seededConnections.push("meta");
+  }
+  const igToken = String(process.env.INSTAGRAM_ACCESS_TOKEN || fbToken).trim();
+  if (igToken) {
+    await upsertTenantConnection({
+      tenantId,
+      provider: "instagram",
+      displayName: "Instagram Business (@iwillglobal)",
+      authType: "oauth2",
+      baseUrl: "https://graph.facebook.com/v21.0",
+      secretPayload: {
+        access_token: igToken,
+        ig_account_id: String(process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID || "17841422862447554"),
+        page_id: String(process.env.FACEBOOK_PAGE_ID || "107201877374484")
+      },
+      scopes: ["instagram_basic", "instagram_content_publish", "instagram_manage_comments"],
+      expiresAt: null,
+      healthStatus: "healthy"
+    });
+    seededConnections.push("instagram");
+  }
+  const geminiKey = String(process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || "").trim();
+  if (geminiKey) {
+    await upsertTenantConnection({
+      tenantId,
+      provider: "gemini",
+      displayName: "Google Gemini AI (2.5 Pro / Flash / Live / Image)",
+      authType: "api_key",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      secretPayload: { api_key: geminiKey, query_param: "key" },
+      scopes: ["gemini.generate", "gemini.live", "gemini.tts", "gemini.image"],
+      expiresAt: null,
+      healthStatus: "healthy"
+    });
+    seededConnections.push("gemini");
+  }
+  const gRefresh = String(process.env.GOOGLE_REFRESH_TOKEN || "").trim();
+  const gAccess = String(process.env.GOOGLE_ACCESS_TOKEN || "").trim();
+  await upsertTenantConnection({
+    tenantId,
+    provider: "google_workspace",
+    displayName: "Google Workspace (Calendar & Gmail)",
+    authType: "oauth2",
+    baseUrl: "https://www.googleapis.com",
+    secretPayload: {
+      client_id: String(process.env.GOOGLE_CLIENT_ID || ""),
+      client_secret: String(process.env.GOOGLE_CLIENT_SECRET || ""),
+      refresh_token: gRefresh,
+      access_token: gAccess
+    },
+    scopes: ["https://www.googleapis.com/auth/calendar", "https://www.googleapis.com/auth/gmail.send"],
+    expiresAt: gAccess ? new Date(Date.now() + 55 * 60 * 1e3).toISOString() : null,
+    healthStatus: gRefresh || gAccess ? "healthy" : "needs_reauth",
+    lastError: gRefresh || gAccess ? null : "Click Connect in 1 Click to authorize Google Calendar & Gmail."
+  });
+  seededConnections.push("google_workspace");
+  const ytRefresh = String(process.env.YOUTUBE_REFRESH_TOKEN || gRefresh).trim();
+  const ytAccess = String(process.env.YOUTUBE_ACCESS_TOKEN || "").trim();
+  await upsertTenantConnection({
+    tenantId,
+    provider: "youtube",
+    displayName: "YouTube Data API v3 (Shorts & Channel)",
+    authType: "oauth2",
+    baseUrl: "https://www.googleapis.com/youtube/v3",
+    secretPayload: {
+      client_id: String(process.env.GOOGLE_CLIENT_ID || ""),
+      client_secret: String(process.env.GOOGLE_CLIENT_SECRET || ""),
+      refresh_token: ytRefresh,
+      access_token: ytAccess
+    },
+    scopes: ["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.readonly"],
+    expiresAt: null,
+    healthStatus: ytRefresh || ytAccess ? "healthy" : "needs_reauth",
+    lastError: ytRefresh || ytAccess ? null : "Click Connect in 1 Click to authorize YouTube Shorts."
+  });
+  seededConnections.push("youtube");
+  const specs = [
+    { label: "sarah-server", allowedProviders: ["gemini", "google_workspace", "meta"], rotate: false },
+    { label: "erica-server", allowedProviders: ["gemini", "google_workspace"], rotate: false },
+    { label: "iwg-social-scheduler", allowedProviders: ["meta", "instagram", "gemini", "youtube"], rotate: false },
+    { label: "iwg-master-admin", allowedProviders: ["*"], rotate: rotateMasterToken }
+  ];
+  const tokens = [];
+  for (const s of specs) {
+    const res = await mintTenantUniversalToken({
+      tenantId,
+      label: s.label,
+      environment: "iwg",
+      allowedProviders: s.allowedProviders,
+      rateLimitPerMin: 1e4,
+      rotateIfExists: s.rotate
+    });
+    tokens.push({ label: s.label, tokenPrefix: res.record.token_prefix, rawToken: res.rawToken });
+  }
+  return { tenantId, slug: INTERNAL_ROOT_SLUG, seededConnections, tokens };
+}
+
+// src/universal-vault/connectors.ts
+import crypto13 from "node:crypto";
+var GRAPH_FB3 = "https://graph.facebook.com/v21.0";
+var oauthStateStore = /* @__PURE__ */ new Map();
+var V1_OAUTH_CALLBACKS = {
+  meta: `${PUBLIC_CLOUD_BASE_URL}/api/v1/vault/oauth/meta/callback`,
+  instagram: `${PUBLIC_CLOUD_BASE_URL}/api/v1/vault/oauth/instagram/callback`,
+  google_workspace: `${PUBLIC_CLOUD_BASE_URL}/api/v1/vault/oauth/google_workspace/callback`,
+  youtube: `${PUBLIC_CLOUD_BASE_URL}/api/v1/vault/oauth/youtube/callback`
+};
+function startTenantOAuthFlow(params) {
+  const state2 = crypto13.randomBytes(16).toString("hex");
+  oauthStateStore.set(state2, {
+    tenantId: params.tenantId,
+    provider: params.provider,
+    byoClientId: params.byoClientId,
+    byoClientSecret: params.byoClientSecret,
+    createdAt: Date.now()
+  });
+  if (params.provider === "meta" || params.provider === "instagram") {
+    const appId = params.byoClientId || String(process.env.META_APP_ID || "1691454712578082").trim();
+    const redirectUri2 = params.provider === "instagram" ? V1_OAUTH_CALLBACKS.instagram : V1_OAUTH_CALLBACKS.meta;
+    const scopes = [
+      "pages_show_list",
+      "pages_read_engagement",
+      "pages_manage_posts",
+      "instagram_basic",
+      "instagram_content_publish",
+      "leads_retrieval"
+    ].join(",");
+    const url = `https://www.facebook.com/v21.0/dialog/oauth?client_id=${encodeURIComponent(appId)}&redirect_uri=${encodeURIComponent(redirectUri2)}&state=${state2}&scope=${encodeURIComponent(scopes)}&response_type=code`;
+    return { ok: true, url };
+  }
+  if (params.provider === "google_workspace" || params.provider === "youtube") {
+    const clientId = params.byoClientId || String(process.env.GOOGLE_CLIENT_ID || "").trim();
+    if (!clientId) return { ok: false, error: "GOOGLE_CLIENT_ID not configured (or supply BYO OAuth client_id)." };
+    const redirectUri2 = params.provider === "youtube" ? V1_OAUTH_CALLBACKS.youtube : V1_OAUTH_CALLBACKS.google_workspace;
+    const scopes = params.provider === "youtube" ? ["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.readonly"] : ["https://www.googleapis.com/auth/calendar", "https://www.googleapis.com/auth/gmail.send"];
+    const url = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri2)}&response_type=code&scope=${encodeURIComponent(scopes.join(" "))}&access_type=offline&prompt=consent&state=${state2}`;
+    return { ok: true, url };
+  }
+  return { ok: false, error: `Provider "${params.provider}" uses API key / Bearer auth, not OAuth2.` };
+}
+async function completeTenantOAuthCallback(provider, code, state2) {
+  const st = oauthStateStore.get(state2);
+  oauthStateStore.delete(state2);
+  const tenantId = st?.tenantId || "tenant_0_iwg_internal";
+  if (!code) return { ok: false, tenantId, message: "Missing OAuth code." };
+  if (provider === "meta" || provider === "instagram") {
+    const appId = st?.byoClientId || String(process.env.META_APP_ID || "1691454712578082").trim();
+    const appSecret = st?.byoClientSecret || String(process.env.META_APP_SECRET || "").trim();
+    if (!appSecret) return { ok: false, tenantId, message: "META_APP_SECRET missing." };
+    const redirectUri2 = provider === "instagram" ? V1_OAUTH_CALLBACKS.instagram : V1_OAUTH_CALLBACKS.meta;
+    const tRes = await fetch(
+      `${GRAPH_FB3}/oauth/access_token?client_id=${encodeURIComponent(appId)}&redirect_uri=${encodeURIComponent(
+        redirectUri2
+      )}&client_secret=${encodeURIComponent(appSecret)}&code=${encodeURIComponent(code)}`
+    );
+    const tData = await tRes.json().catch(() => ({}));
+    if (!tRes.ok || !tData?.access_token) {
+      return { ok: false, tenantId, message: tData?.error?.message || "Meta token exchange failed" };
+    }
+    const llRes = await fetch(
+      `${GRAPH_FB3}/oauth/access_token?grant_type=fb_exchange_token&client_id=${encodeURIComponent(
+        appId
+      )}&client_secret=${encodeURIComponent(appSecret)}&fb_exchange_token=${encodeURIComponent(tData.access_token)}`
+    );
+    const llData = await llRes.json().catch(() => ({}));
+    const userToken = String(llData?.access_token || tData.access_token);
+    const accRes = await fetch(
+      `${GRAPH_FB3}/me/accounts?fields=id,name,access_token,instagram_business_account&access_token=${encodeURIComponent(
+        userToken
+      )}`
+    );
+    const accData = await accRes.json().catch(() => ({}));
+    const page = (accData?.data || [])[0];
+    const permPageToken = String(page?.access_token || userToken);
+    await upsertTenantConnection({
+      tenantId,
+      provider,
+      displayName: provider === "instagram" ? "Instagram Business" : "Meta Graph API (Facebook Page + IG)",
+      authType: "oauth2",
+      baseUrl: GRAPH_FB3,
+      byoOauthClientId: st?.byoClientId || null,
+      secretPayload: {
+        access_token: permPageToken,
+        page_id: String(page?.id || ""),
+        ig_account_id: String(page?.instagram_business_account?.id || ""),
+        app_id: appId,
+        app_secret: appSecret
+      },
+      scopes: [
+        "pages_show_list",
+        "pages_read_engagement",
+        "pages_manage_posts",
+        "instagram_basic",
+        "instagram_content_publish",
+        "leads_retrieval"
+      ],
+      expiresAt: null,
+      healthStatus: "healthy",
+      hotSyncIfInternalRoot: true
+    });
+    return { ok: true, tenantId, message: `Permanent Meta (${provider}) Page token encrypted & stored.` };
+  }
+  if (provider === "google_workspace" || provider === "youtube") {
+    const clientId = st?.byoClientId || String(process.env.GOOGLE_CLIENT_ID || "").trim();
+    const clientSecret = st?.byoClientSecret || String(process.env.GOOGLE_CLIENT_SECRET || "").trim();
+    const redirectUri2 = provider === "youtube" ? V1_OAUTH_CALLBACKS.youtube : V1_OAUTH_CALLBACKS.google_workspace;
+    const tRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code,
+        client_id: clientId,
+        client_secret: clientSecret,
+        redirect_uri: redirectUri2,
+        grant_type: "authorization_code"
+      }).toString()
+    });
+    const tData = await tRes.json().catch(() => ({}));
+    if (!tRes.ok || !tData?.access_token) {
+      return { ok: false, tenantId, message: tData?.error_description || tData?.error || "Google exchange failed" };
+    }
+    const existing = await getDecryptedTenantConnection(tenantId, provider);
+    const expiresAt = new Date(Date.now() + Number(tData.expires_in || 3500) * 1e3).toISOString();
+    await upsertTenantConnection({
+      tenantId,
+      provider,
+      displayName: provider === "youtube" ? "YouTube Data API v3" : "Google Workspace (Calendar & Gmail)",
+      authType: "oauth2",
+      baseUrl: provider === "youtube" ? "https://www.googleapis.com/youtube/v3" : "https://www.googleapis.com",
+      byoOauthClientId: st?.byoClientId || null,
+      secretPayload: {
+        client_id: clientId,
+        client_secret: clientSecret,
+        access_token: String(tData.access_token),
+        refresh_token: String(tData.refresh_token || existing?.secret?.refresh_token || "")
+      },
+      scopes: String(tData.scope || "").split(/\s+/).filter(Boolean),
+      expiresAt,
+      healthStatus: "healthy",
+      hotSyncIfInternalRoot: true
+    });
+    return { ok: true, tenantId, message: `${provider} offline refresh token encrypted & stored.` };
+  }
+  return { ok: false, tenantId, message: `Unsupported OAuth provider: ${provider}` };
+}
+
+// src/universal-vault/proxyGateway.ts
+init_db();
+import crypto15 from "node:crypto";
+
+// src/universal-vault/refresherWorker.ts
+init_db();
+import crypto14 from "node:crypto";
+var GRAPH_FB4 = "https://graph.facebook.com/v21.0";
+async function runTenantScopeDoctor(params) {
+  const signedToken = crypto14.randomBytes(20).toString("hex");
+  const reconnectUrl = `${PUBLIC_CLOUD_BASE_URL}/vault/reconnect/${signedToken}`;
+  let diagnosis = `Provider "${params.provider}" returned HTTP ${params.statusCode}: ${params.errorMessage}. Click the 1-click reconnect link to restore permissions.`;
+  let missingScope = "reauthorization_required";
+  const geminiKey = String(process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || "").trim();
+  if (geminiKey) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
+          geminiKey
+        )}`,
+        {
+          method: "POST",
+          signal: AbortSignal.timeout(12e3),
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  {
+                    text: `You are an OAuth2 & API Scope Doctor for a Multi-Tenant SaaS Token Vault.
+Provider: "${params.provider}" | HTTP Status: ${params.statusCode} | Error: "${params.errorMessage}"
+Return STRICT JSON: {"missingScope": "exact_scope_or_reason", "diagnosis": "1 crisp plain-English fix sentence"}`
+                  }
+                ]
+              }
+            ],
+            generationConfig: { responseMimeType: "application/json" }
+          })
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (res.ok && raw) {
+        const p = JSON.parse(raw);
+        if (p.diagnosis) diagnosis = String(p.diagnosis);
+        if (p.missingScope) missingScope = String(p.missingScope);
+      }
+    } catch {
+    }
+  }
+  await q(
+    `UPDATE vault_provider_connections
+     SET health_status = 'needs_reauth', last_error = $2, ai_diagnosis = $3, reconnect_token = $4, updated_at = now()
+     WHERE id = $1`,
+    [params.connectionId, params.errorMessage.slice(0, 400), diagnosis, signedToken]
+  ).catch(() => {
+  });
+  return { diagnosis, missingScope, reconnectUrl };
+}
+async function refreshTenantOAuthConnection(tenantId, provider) {
+  const conn = await getDecryptedTenantConnection(tenantId, provider);
+  if (!conn?.secret?.refresh_token) return false;
+  const clientId = String(conn.secret.client_id || process.env.GOOGLE_CLIENT_ID || "");
+  const clientSecret = String(conn.secret.client_secret || process.env.GOOGLE_CLIENT_SECRET || "");
+  if (!clientId || !clientSecret) return false;
+  try {
+    const res = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      signal: AbortSignal.timeout(12e3),
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        refresh_token: String(conn.secret.refresh_token),
+        grant_type: "refresh_token"
+      }).toString()
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.access_token) {
+      await runTenantScopeDoctor({
+        tenantId,
+        connectionId: conn.id,
+        provider,
+        statusCode: res.status,
+        errorMessage: data?.error_description || data?.error || "Refresh token rejected"
+      });
+      return false;
+    }
+    const expiresAt = new Date(Date.now() + Number(data.expires_in || 3500) * 1e3).toISOString();
+    await upsertTenantConnection({
+      tenantId,
+      provider,
+      displayName: conn.display_name,
+      authType: "oauth2",
+      baseUrl: conn.base_url,
+      secretPayload: {
+        ...conn.secret,
+        access_token: String(data.access_token)
+      },
+      scopes: conn.scopes,
+      expiresAt,
+      healthStatus: "healthy",
+      hotSyncIfInternalRoot: true
+    });
+    return true;
+  } catch (err) {
+    await runTenantScopeDoctor({
+      tenantId,
+      connectionId: conn.id,
+      provider,
+      statusCode: 500,
+      errorMessage: err?.message || "Refresh network error"
+    });
+    return false;
+  }
+}
+var workerStarted = false;
+var lastDailyProbeMs = 0;
+async function runMultiTenantRefreshCycle() {
+  const rows = asRows2(
+    await q("SELECT id, tenant_id, provider, auth_type, expires_at FROM vault_provider_connections").catch(() => [])
+  );
+  let refreshed = 0;
+  const runDailyProbe = Date.now() - lastDailyProbeMs > 24 * 60 * 60 * 1e3;
+  if (runDailyProbe) lastDailyProbeMs = Date.now();
+  for (const r of rows) {
+    if (r.auth_type !== "oauth2") continue;
+    if (r.provider === "google_workspace" || r.provider === "youtube") {
+      const expMs = r.expires_at ? new Date(r.expires_at).getTime() : 0;
+      if (expMs > 0 && expMs - Date.now() < 25 * 60 * 1e3) {
+        if (await refreshTenantOAuthConnection(r.tenant_id, r.provider)) refreshed += 1;
+      }
+    } else if (runDailyProbe && (r.provider === "meta" || r.provider === "instagram")) {
+      const conn = await getDecryptedTenantConnection(r.tenant_id, r.provider);
+      const token = conn?.secret?.access_token;
+      if (!token) continue;
+      try {
+        const res = await fetch(`${GRAPH_FB4}/me?fields=id,name&access_token=${encodeURIComponent(token)}`, {
+          signal: AbortSignal.timeout(1e4)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data?.error) {
+          await runTenantScopeDoctor({
+            tenantId: r.tenant_id,
+            connectionId: r.id,
+            provider: r.provider,
+            statusCode: res.status || 401,
+            errorMessage: data?.error?.message || "Meta daily probe failed"
+          });
+        } else {
+          await q("UPDATE vault_provider_connections SET health_status = 'healthy', last_verified_at = now(), last_error = NULL WHERE id = $1", [
+            r.id
+          ]).catch(() => {
+          });
+        }
+      } catch {
+      }
+    }
+  }
+  return { checked: rows.length, refreshed };
+}
+function startMultiTenantRefresherWorker() {
+  if (workerStarted || process.env.NODE_ENV === "test") return;
+  workerStarted = true;
+  console.log("[Universal Vault v1] Started 10-minute Multi-Tenant Auto-Refresher & AI Scope Doctor.");
+  setInterval(() => {
+    void runMultiTenantRefreshCycle().catch(
+      (err) => console.error("[Universal Vault v1] Refresher error:", err?.message || err)
+    );
+  }, 10 * 60 * 1e3);
+}
+
+// src/universal-vault/proxyGateway.ts
+var GRAPH_FB5 = "https://graph.facebook.com/v21.0";
+var rateBuckets = /* @__PURE__ */ new Map();
+function checkRateLimit(tokenId, limitPerMin) {
+  const now = Date.now();
+  const windowStart = now - 6e4;
+  const timestamps = (rateBuckets.get(tokenId) || []).filter((ts) => ts > windowStart);
+  if (timestamps.length >= limitPerMin) {
+    rateBuckets.set(tokenId, timestamps);
+    return { ok: false, remaining: 0 };
+  }
+  timestamps.push(now);
+  rateBuckets.set(tokenId, timestamps);
+  return { ok: true, remaining: Math.max(0, limitPerMin - timestamps.length) };
+}
+async function checkMonthlyQuota(tenant) {
+  if (tenant.plan_tier === "internal_root") {
+    return { ok: true, used: 0, limit: 999999999 };
+  }
+  const rows = asRows2(
+    await q(
+      `SELECT COUNT(*)::int AS cnt FROM vault_usage_ledger
+       WHERE tenant_id = $1 AND created_at >= date_trunc('month', now())`,
+      [tenant.id]
+    ).catch(() => [{ cnt: 0 }])
+  );
+  const used = Number(rows[0]?.cnt || 0);
+  const limit = Number(tenant.monthly_quota || 25e3);
+  return { ok: used < limit, used, limit };
+}
+function logUsageAsync(entry) {
+  void q(
+    `INSERT INTO vault_usage_ledger
+       (id, tenant_id, token_id, connection_id, provider, method, endpoint_path, status_code, latency_ms, error_detail, created_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())`,
+    [
+      `ul_${crypto15.randomBytes(5).toString("hex")}`,
+      entry.tenantId,
+      entry.tokenId,
+      entry.connectionId || null,
+      entry.provider,
+      entry.method,
+      entry.endpointPath.slice(0, 240),
+      entry.statusCode,
+      entry.latencyMs,
+      entry.errorDetail ? entry.errorDetail.slice(0, 300) : null
+    ]
+  ).catch(() => {
+  });
+}
+async function executeUniversalProxy(opts) {
+  const startedAt = Date.now();
+  const auth2 = await verifyTenantUniversalToken(opts.rawToken);
+  if (!auth2.ok || !auth2.token || !auth2.tenant) {
+    return { status: 401, data: { ok: false, error: auth2.error || "Unauthorized" } };
+  }
+  const { token, tenant } = auth2;
+  const method = opts.method.toUpperCase();
+  if (opts.requestedConnectionId) {
+    const connCheck = asRows2(
+      await q("SELECT id, tenant_id FROM vault_provider_connections WHERE id = $1 LIMIT 1", [
+        opts.requestedConnectionId
+      ]).catch(() => [])
+    );
+    if (connCheck[0] && connCheck[0].tenant_id !== tenant.id) {
+      logUsageAsync({
+        tenantId: tenant.id,
+        tokenId: token.id,
+        connectionId: opts.requestedConnectionId,
+        provider: opts.provider,
+        method,
+        endpointPath: opts.subPath,
+        statusCode: 403,
+        latencyMs: Date.now() - startedAt,
+        errorDetail: "Cross-tenant connection reference blocked"
+      });
+      return {
+        status: 403,
+        data: {
+          ok: false,
+          error: "Forbidden: cross-tenant connection access is strictly blocked by envelope isolation."
+        }
+      };
+    }
+  }
+  const allowedProviders = token.allowed_providers || ["*"];
+  if (!allowedProviders.includes("*") && !allowedProviders.includes(opts.provider)) {
+    return { status: 403, data: { ok: false, error: `Token is not authorized for provider "${opts.provider}"` } };
+  }
+  const allowedMethods = token.allowed_methods || ["GET", "POST", "PUT", "PATCH", "DELETE"];
+  if (!allowedMethods.includes("*") && !allowedMethods.includes(method)) {
+    return { status: 403, data: { ok: false, error: `HTTP method "${method}" is not allowed for this token` } };
+  }
+  const rpm = Math.min(Number(token.rate_limit_per_min || 120), Number(tenant.rate_limit_per_min || 120));
+  const rl = checkRateLimit(token.id, rpm);
+  if (!rl.ok) {
+    return { status: 429, data: { ok: false, error: `Rate limit exceeded (${rpm} req/min)` } };
+  }
+  const quota = await checkMonthlyQuota(tenant);
+  if (!quota.ok) {
+    return {
+      status: 402,
+      data: { ok: false, error: `Monthly plan quota exceeded (${quota.used}/${quota.limit}). Upgrade plan tier.` }
+    };
+  }
+  let conn = await getDecryptedTenantConnection(tenant.id, opts.provider);
+  if (!conn) {
+    return {
+      status: 404,
+      data: { ok: false, error: `Provider "${opts.provider}" is not connected for tenant "${tenant.slug}".` }
+    };
+  }
+  const doUpstreamCall = async (connection) => {
+    const cleanSub = String(opts.subPath || "").replace(/^\/+/, "");
+    const qs = opts.queryString ? opts.queryString.startsWith("?") ? opts.queryString : `?${opts.queryString}` : "";
+    const headers = { Accept: "application/json" };
+    let targetUrl = "";
+    if (connection.provider === "meta" || connection.provider === "instagram") {
+      const accessToken2 = String(connection.secret.access_token || "");
+      if (!accessToken2) return { missingAuth: true, status: 401, data: { ok: false, error: "Meta token missing" } };
+      const sep = qs ? "&" : "?";
+      targetUrl = `${GRAPH_FB5}/${cleanSub}${qs}${sep}access_token=${encodeURIComponent(accessToken2)}`;
+    } else if (connection.provider === "google_workspace" || connection.provider === "youtube") {
+      const accessToken2 = String(connection.secret.access_token || "");
+      if (!accessToken2) {
+        return { missingAuth: true, status: 401, data: { ok: false, error: `${connection.provider} OAuth not authorized yet` } };
+      }
+      const base = connection.base_url || (connection.provider === "youtube" ? "https://www.googleapis.com/youtube/v3" : "https://www.googleapis.com");
+      targetUrl = `${base.replace(/\/+$/, "")}/${cleanSub}${qs}`;
+      headers.Authorization = `Bearer ${accessToken2}`;
+    } else {
+      const base = String(connection.base_url || "").replace(/\/+$/, "");
+      if (!base) return { missingAuth: false, status: 400, data: { ok: false, error: "Connection missing base_url" } };
+      targetUrl = cleanSub ? `${base}/${cleanSub}${qs}` : `${base}${qs}`;
+      const apiKey = String(connection.secret.api_key || connection.secret.access_token || "");
+      const queryParam = String(connection.secret.query_param || "");
+      const headerName = String(connection.secret.header_name || "Authorization");
+      if (apiKey) {
+        if (queryParam) {
+          const sep = targetUrl.includes("?") ? "&" : "?";
+          targetUrl = `${targetUrl}${sep}${encodeURIComponent(queryParam)}=${encodeURIComponent(apiKey)}`;
+        } else if (headerName.toLowerCase() === "authorization" && connection.auth_type === "bearer") {
+          headers.Authorization = `Bearer ${apiKey}`;
+        } else {
+          headers[headerName] = apiKey;
+        }
+      }
+    }
+    const init = { method, headers, signal: AbortSignal.timeout(2e4) };
+    if (method !== "GET" && method !== "HEAD" && opts.body !== void 0) {
+      headers["Content-Type"] = "application/json";
+      init.body = typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body);
+    }
+    const res = await fetch(targetUrl, init);
+    const data = await res.json().catch(async () => ({ raw: await res.text().catch(() => "") }));
+    return { missingAuth: false, status: res.status, data };
+  };
+  let result = await doUpstreamCall(conn);
+  if (result.status === 401 && conn.secret.refresh_token) {
+    const refreshed = await refreshTenantOAuthConnection(tenant.id, opts.provider);
+    if (refreshed) {
+      conn = await getDecryptedTenantConnection(tenant.id, opts.provider) || conn;
+      result = await doUpstreamCall(conn);
+    }
+  }
+  const metaCode = Number(result.data?.error?.code || 0);
+  if (result.status === 401 || result.status === 403 || metaCode === 190) {
+    const errMsg = result.data?.error?.message || result.data?.error || `HTTP ${result.status}`;
+    const diagnosis = await runTenantScopeDoctor({
+      tenantId: tenant.id,
+      connectionId: conn.id,
+      provider: opts.provider,
+      statusCode: result.status,
+      errorMessage: String(errMsg)
+    });
+    result.data = { ...result.data, ai_scope_doctor: diagnosis };
+  }
+  logUsageAsync({
+    tenantId: tenant.id,
+    tokenId: token.id,
+    connectionId: conn.id,
+    provider: opts.provider,
+    method,
+    endpointPath: opts.subPath,
+    statusCode: result.status,
+    latencyMs: Date.now() - startedAt,
+    errorDetail: result.status >= 400 ? String(result.data?.error?.message || result.data?.error || "") : null
+  });
+  return { status: result.status, data: result.data };
+}
+async function handleUniversalMcpRequest(rawToken, rpcBody) {
+  const auth2 = await verifyTenantUniversalToken(rawToken);
+  if (!auth2.ok || !auth2.token || !auth2.tenant) {
+    return {
+      status: 401,
+      data: { jsonrpc: "2.0", id: rpcBody?.id ?? null, error: { code: -32001, message: auth2.error || "Unauthorized" } }
+    };
+  }
+  const rpcId = rpcBody?.id ?? 1;
+  const rpcMethod = String(rpcBody?.method || "tools/list");
+  const { tenant, token } = auth2;
+  if (rpcMethod === "tools/list") {
+    const conns = asRows2(
+      await q("SELECT id, provider, display_name, auth_type, health_status FROM vault_provider_connections WHERE tenant_id = $1", [
+        tenant.id
+      ]).catch(() => [])
+    );
+    const allowed = token.allowed_providers || ["*"];
+    const tools = conns.filter((c) => allowed.includes("*") || allowed.includes(c.provider)).map((c) => ({
+      name: `vault_${c.provider}_request`,
+      description: `Execute an authenticated API request against ${c.display_name} (${c.provider}) via Universal Token Vault.`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE"], default: "GET" },
+          path: { type: "string", description: 'Relative upstream API path (e.g. "me?fields=id,name")' },
+          body: { type: "object", description: "Optional JSON request payload" }
+        },
+        required: ["path"]
+      }
+    }));
+    return {
+      status: 200,
+      data: {
+        jsonrpc: "2.0",
+        id: rpcId,
+        result: { tenant: tenant.slug, plan_tier: tenant.plan_tier, tools }
+      }
+    };
+  }
+  if (rpcMethod === "tools/call") {
+    const toolName = String(rpcBody?.params?.name || "");
+    const args = rpcBody?.params?.arguments || {};
+    const m = toolName.match(/^vault_([a-z0-9_-]+)_request$/i);
+    if (!m) {
+      return {
+        status: 400,
+        data: { jsonrpc: "2.0", id: rpcId, error: { code: -32602, message: `Unknown MCP tool "${toolName}"` } }
+      };
+    }
+    const provider = m[1];
+    const rawPath = String(args.path || "");
+    const [subPath, qs = ""] = rawPath.split("?");
+    const proxied = await executeUniversalProxy({
+      rawToken,
+      provider,
+      subPath,
+      method: String(args.method || "GET"),
+      queryString: qs,
+      body: args.body
+    });
+    return {
+      status: 200,
+      data: {
+        jsonrpc: "2.0",
+        id: rpcId,
+        result: {
+          content: [{ type: "text", text: JSON.stringify({ httpStatus: proxied.status, data: proxied.data }) }],
+          isError: proxied.status >= 400
+        }
+      }
+    };
+  }
+  return {
+    status: 400,
+    data: { jsonrpc: "2.0", id: rpcId, error: { code: -32601, message: `Unsupported MCP method "${rpcMethod}"` } }
+  };
+}
+
+// server/src/routes/universalVaultV1.ts
+var universalVaultV1Router = Router12();
+var universalProxyV1Router = Router12();
+var vaultMagicReconnectRouter = Router12();
+function extractBearer(req) {
+  const h = String(req.headers["x-universal-token"] || req.headers.authorization || "").trim();
+  if (h.toLowerCase().startsWith("bearer ")) return h.slice(7).trim();
+  return h;
+}
+async function resolveAuthenticatedTenantId(req) {
+  const tok = extractBearer(req) || String(req.query.token || "").trim();
+  if (!tok) return null;
+  try {
+    const payload = jwt3.verify(tok, config.jwtSecret);
+    if (payload?.kind === "vault_saas" && payload?.tenantId) {
+      return { tenantId: String(payload.tenantId), email: payload.email };
+    }
+    if (payload?.sub) {
+      await bootstrapInternalRootTenant(false);
+      return { tenantId: "tenant_0_iwg_internal", email: payload.email || "king@iwillglobal.com" };
+    }
+  } catch {
+  }
+  return null;
+}
+universalVaultV1Router.post("/auth/signup", async (req, res) => {
+  try {
+    const name = String(req.body?.name || "").trim();
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "").trim();
+    const slug = String(req.body?.slug || name).trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const planTier = ["starter", "growth", "enterprise"].includes(String(req.body?.planTier)) ? String(req.body?.planTier) : "starter";
+    if (!name || !email || password.length < 6 || !slug) {
+      return res.status(400).json({ ok: false, error: "name, email, slug, and password (6+ chars) are required" });
+    }
+    const { tenant, member, created } = await createTenantWorkspace({
+      slug,
+      name,
+      planTier,
+      ownerEmail: email,
+      ownerName: String(req.body?.ownerName || name),
+      password
+    });
+    if (!created) {
+      return res.status(409).json({ ok: false, error: `Workspace slug "${slug}" already exists.` });
+    }
+    const sessionToken = jwt3.sign(
+      { kind: "vault_saas", tenantId: tenant.id, slug: tenant.slug, memberId: member?.id, email },
+      config.jwtSecret,
+      { expiresIn: "7d" }
+    );
+    return res.status(201).json({
+      ok: true,
+      sessionToken,
+      tenant: { id: tenant.id, slug: tenant.slug, name: tenant.name, plan_tier: tenant.plan_tier, monthly_quota: tenant.monthly_quota }
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+universalVaultV1Router.post("/auth/login", async (req, res) => {
+  try {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "").trim();
+    const rows = asRows2(await q("SELECT * FROM vault_tenant_members WHERE email = $1 LIMIT 1", [email]).catch(() => []));
+    const member = rows[0];
+    if (!member || !bcrypt3.compareSync(password, member.password_hash)) {
+      return res.status(401).json({ ok: false, error: "Invalid email or password" });
+    }
+    const tenant = await getTenantById(member.tenant_id);
+    const sessionToken = jwt3.sign(
+      { kind: "vault_saas", tenantId: tenant.id, slug: tenant.slug, memberId: member.id, email: member.email },
+      config.jwtSecret,
+      { expiresIn: "7d" }
+    );
+    return res.json({
+      ok: true,
+      sessionToken,
+      tenant: { id: tenant.id, slug: tenant.slug, name: tenant.name, plan_tier: tenant.plan_tier, monthly_quota: tenant.monthly_quota }
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+universalVaultV1Router.get("/overview", async (req, res) => {
+  const ctx = await resolveAuthenticatedTenantId(req);
+  if (!ctx) return res.status(401).json({ ok: false, error: "Unauthorized workspace session" });
+  const tenant = await getTenantById(ctx.tenantId);
+  if (!tenant) return res.status(404).json({ ok: false, error: "Tenant not found" });
+  const connections = asRows2(
+    await q(
+      `SELECT id, tenant_id, provider, display_name, auth_type, base_url, byo_oauth_client_id, scopes,
+              expires_at, health_status, last_verified_at, last_error, ai_diagnosis, reconnect_token, updated_at
+       FROM vault_provider_connections WHERE tenant_id = $1 ORDER BY provider ASC`,
+      [tenant.id]
+    ).catch(() => [])
+  ).map((c) => ({ ...c, scopes: Array.isArray(c.scopes) ? c.scopes : JSON.parse(String(c.scopes || "[]")) }));
+  const tokens = asRows2(
+    await q(
+      `SELECT id, label, environment, token_prefix, allowed_providers, allowed_methods, rate_limit_per_min, active, last_used_at, created_at
+       FROM vault_universal_tokens WHERE tenant_id = $1 ORDER BY created_at DESC`,
+      [tenant.id]
+    ).catch(() => [])
+  ).map((t) => ({
+    ...t,
+    allowed_providers: Array.isArray(t.allowed_providers) ? t.allowed_providers : JSON.parse(String(t.allowed_providers || '["*"]')),
+    allowed_methods: Array.isArray(t.allowed_methods) ? t.allowed_methods : JSON.parse(String(t.allowed_methods || '["GET","POST"]'))
+  }));
+  const usage = asRows2(
+    await q(
+      `SELECT id, provider, method, endpoint_path, status_code, latency_ms, error_detail, created_at
+       FROM vault_usage_ledger WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 30`,
+      [tenant.id]
+    ).catch(() => [])
+  );
+  const monthCount = asRows2(
+    await q(
+      `SELECT COUNT(*)::int AS cnt FROM vault_usage_ledger WHERE tenant_id = $1 AND created_at >= date_trunc('month', now())`,
+      [tenant.id]
+    ).catch(() => [{ cnt: 0 }])
+  );
+  return res.json({
+    ok: true,
+    tenant: {
+      id: tenant.id,
+      slug: tenant.slug,
+      name: tenant.name,
+      plan_tier: tenant.plan_tier,
+      monthly_quota: tenant.monthly_quota,
+      rate_limit_per_min: tenant.rate_limit_per_min,
+      monthly_used: Number(monthCount[0]?.cnt || 0)
+    },
+    connections,
+    tokens,
+    usage,
+    oauthCallbacks: V1_OAUTH_CALLBACKS,
+    plans: PLAN_QUOTAS
+  });
+});
+universalVaultV1Router.post("/connections/custom", async (req, res) => {
+  const ctx = await resolveAuthenticatedTenantId(req);
+  if (!ctx) return res.status(401).json({ ok: false, error: "Unauthorized workspace session" });
+  const provider = String(req.body?.provider || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+  const displayName = String(req.body?.displayName || provider.toUpperCase()).trim();
+  const baseUrl = String(req.body?.baseUrl || "").trim();
+  const apiKey = String(req.body?.apiKey || "").trim();
+  const authType = req.body?.authType === "bearer" ? "bearer" : "api_key";
+  const headerName = String(req.body?.headerName || "Authorization").trim();
+  const queryParam = String(req.body?.queryParam || "").trim();
+  if (!provider || !baseUrl || !apiKey) {
+    return res.status(400).json({ ok: false, error: "provider, baseUrl, and apiKey are required" });
+  }
+  const saved = await upsertTenantConnection({
+    tenantId: ctx.tenantId,
+    provider,
+    displayName,
+    authType,
+    baseUrl,
+    secretPayload: { api_key: apiKey, header_name: headerName, query_param: queryParam },
+    scopes: ["custom_rest_api"],
+    healthStatus: "healthy",
+    hotSyncIfInternalRoot: true
+  });
+  return res.status(201).json({ ok: true, connectionId: saved.id, provider, baseUrl });
+});
+universalVaultV1Router.post("/tokens/mint", async (req, res) => {
+  const ctx = await resolveAuthenticatedTenantId(req);
+  if (!ctx) return res.status(401).json({ ok: false, error: "Unauthorized workspace session" });
+  const label = String(req.body?.label || "").trim();
+  if (!label) return res.status(400).json({ ok: false, error: "label is required" });
+  const tenant = await getTenantById(ctx.tenantId);
+  const defaultEnv = tenant?.plan_tier === "internal_root" ? "iwg" : "live";
+  const environment = ["live", "test", "iwg"].includes(String(req.body?.environment)) ? String(req.body?.environment) : defaultEnv;
+  const minted = await mintTenantUniversalToken({
+    tenantId: ctx.tenantId,
+    label,
+    environment,
+    allowedProviders: Array.isArray(req.body?.allowedProviders) ? req.body.allowedProviders.map(String) : ["*"],
+    allowedMethods: Array.isArray(req.body?.allowedMethods) ? req.body.allowedMethods.map((m) => String(m).toUpperCase()) : ["GET", "POST", "PUT", "PATCH", "DELETE"],
+    rateLimitPerMin: Number(req.body?.rateLimitPerMin || tenant?.rate_limit_per_min || 120),
+    rotateIfExists: Boolean(req.body?.rotateIfExists ?? true)
+  });
+  return res.status(201).json({ ok: true, ...minted });
+});
+universalVaultV1Router.post("/bootstrap-iwg", async (req, res) => {
+  const ctx = await resolveAuthenticatedTenantId(req);
+  if (!ctx || ctx.tenantId !== "tenant_0_iwg_internal") {
+    return res.status(403).json({ ok: false, error: "Only Tenant #0 (IWG Internal Admin) can bootstrap internal root" });
+  }
+  const result = await bootstrapInternalRootTenant(Boolean(req.body?.rotateMasterToken));
+  const health = await runMultiTenantRefreshCycle();
+  return res.json({ ok: true, ...result, health });
+});
+universalVaultV1Router.post("/billing/stripe-webhook", async (req, res) => {
+  const tenantSlug = String(req.body?.data?.object?.metadata?.tenant_slug || req.body?.tenant_slug || "").trim();
+  const planTier = String(req.body?.data?.object?.metadata?.plan_tier || req.body?.plan_tier || "growth").trim();
+  const limits = PLAN_QUOTAS[planTier];
+  if (tenantSlug && limits) {
+    await q(
+      "UPDATE vault_tenants SET plan_tier = $2, monthly_quota = $3, rate_limit_per_min = $4, updated_at = now() WHERE slug = $1",
+      [tenantSlug, planTier, limits.monthlyQuota, limits.ratePerMin]
+    ).catch(() => {
+    });
+  }
+  return res.json({ ok: true, received: true });
+});
+universalVaultV1Router.get("/oauth/:provider/start", async (req, res) => {
+  const provider = String(req.params.provider || "").trim();
+  const ctx = await resolveAuthenticatedTenantId(req);
+  const tenantId = ctx?.tenantId || String(req.query.tenantId || "tenant_0_iwg_internal");
+  const built = startTenantOAuthFlow({
+    tenantId,
+    provider,
+    byoClientId: req.query.byoClientId ? String(req.query.byoClientId) : void 0,
+    byoClientSecret: req.query.byoClientSecret ? String(req.query.byoClientSecret) : void 0
+  });
+  if (!built.ok || !built.url) return res.status(400).json({ ok: false, error: built.error });
+  return res.redirect(built.url);
+});
+universalVaultV1Router.get("/oauth/:provider/callback", async (req, res) => {
+  const provider = String(req.params.provider || "").trim();
+  const code = String(req.query.code || "").trim();
+  const state2 = String(req.query.state || "").trim();
+  const result = await completeTenantOAuthCallback(provider, code, state2);
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  return res.status(result.ok ? 200 : 400).send(
+    `<!DOCTYPE html><html><body style="font-family:sans-serif;background:#051039;color:#fff;padding:48px;text-align:center">
+      <h2>${result.ok ? "\u2705 Provider Connected!" : "\u26A0\uFE0F OAuth Error"} (${provider})</h2>
+      <p>${result.message}</p>
+      <p><a href="/vault" style="color:#ffd88a;font-weight:800">Return to Universal Token Cloud \u2192</a></p>
+    </body></html>`
+  );
+});
+vaultMagicReconnectRouter.get("/reconnect/:signedToken", async (req, res) => {
+  const signed = String(req.params.signedToken || "").trim();
+  const rows = asRows2(
+    await q("SELECT tenant_id, provider FROM vault_provider_connections WHERE reconnect_token = $1 LIMIT 1", [signed]).catch(
+      () => []
+    )
+  );
+  if (!rows[0]) {
+    return res.status(404).send("<h3>Reconnect link expired or invalid. Please sign in at /vault.</h3>");
+  }
+  const built = startTenantOAuthFlow({ tenantId: rows[0].tenant_id, provider: rows[0].provider });
+  if (!built.ok || !built.url) return res.status(400).json({ ok: false, error: built.error });
+  return res.redirect(built.url);
+});
+universalProxyV1Router.use("/proxy/:provider", async (req, res) => {
+  const provider = String(req.params.provider || "").trim();
+  const rawToken = extractBearer(req);
+  const subPath = String(req.path || "").replace(/^\/+/, "");
+  const qIdx = req.originalUrl.indexOf("?");
+  const queryString = qIdx >= 0 ? req.originalUrl.slice(qIdx + 1) : "";
+  const requestedConnectionId = String(
+    req.headers["x-vault-connection-id"] || req.query.connectionId || ""
+  ).trim() || null;
+  try {
+    const result = await executeUniversalProxy({
+      rawToken,
+      provider,
+      subPath,
+      method: req.method,
+      queryString,
+      body: req.body,
+      requestedConnectionId
+    });
+    return res.status(result.status).json(result.data);
+  } catch (err) {
+    return res.status(502).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+universalProxyV1Router.post("/mcp", async (req, res) => {
+  const rawToken = extractBearer(req);
+  try {
+    const result = await handleUniversalMcpRequest(rawToken, req.body || {});
+    return res.status(result.status).json(result.data);
+  } catch (err) {
+    return res.status(500).json({ jsonrpc: "2.0", id: req.body?.id ?? null, error: { code: -32603, message: err?.message } });
+  }
+});
+
 // server/src/services/sarahMorningShiftEngine.ts
 init_db();
-import fs10 from "node:fs";
-import crypto11 from "node:crypto";
+import fs11 from "node:fs";
+import crypto16 from "node:crypto";
 
 // src/audio/sarahRealtimeSupervisor.ts
 var FORBIDDEN_POST_ENROLLMENT_REGEX = /\bAEP\b|Annual Enrollment Period|December 7\s+deadline|Open Enrollment\s+rush/i;
@@ -22719,8 +24056,8 @@ function parseHhMmToMinutes(hhmm) {
 }
 function readMorningBriefFile() {
   try {
-    if (fs10.existsSync(MORNING_BRIEF_JSON_PATH)) {
-      return JSON.parse(fs10.readFileSync(MORNING_BRIEF_JSON_PATH, "utf8"));
+    if (fs11.existsSync(MORNING_BRIEF_JSON_PATH)) {
+      return JSON.parse(fs11.readFileSync(MORNING_BRIEF_JSON_PATH, "utf8"));
     }
   } catch {
   }
@@ -22866,7 +24203,7 @@ async function triggerMorningReportToWorkCall(attemptNumber = 1) {
   ).catch(() => {
   });
   await insert("sarah_call_audits", {
-    id: `brief-${crypto11.randomBytes(4).toString("hex")}`,
+    id: `brief-${crypto16.randomBytes(4).toString("hex")}`,
     lead_id: null,
     direction: "outbound_briefing",
     phone: ownerPhone,
@@ -22932,7 +24269,7 @@ async function morningShiftTick() {
     `[Sarah 9:30 AM Outbound Dialer] Queued Post-Enrollment Complimentary Review call -> ${firstName} (${prospect.phone}) [focus=${directive.focus_filter || "all"}]`
   );
   await insert("sarah_call_audits", {
-    id: `out-${crypto11.randomBytes(4).toString("hex")}`,
+    id: `out-${crypto16.randomBytes(4).toString("hex")}`,
     lead_id: prospect.id,
     direction: "outbound",
     phone: prospect.phone,
@@ -22960,7 +24297,7 @@ function startSarahMorningShiftScheduler() {
 // server/src/index.ts
 init_realtime();
 init_sarahVoiceService();
-var GV_LOGIN_TOKEN_FILE = path16.join(repoRoot, "server", "data", "gv-login-token.txt");
+var GV_LOGIN_TOKEN_FILE = path17.join(repoRoot, "server", "data", "gv-login-token.txt");
 function getGvVncPort() {
   const n = Number(process.env.GV_VNC_PORT || 6080);
   return Number.isFinite(n) && n > 0 ? n : 6080;
@@ -23190,9 +24527,9 @@ function createApp() {
   const buildLiveWatchdogPayload = async () => {
     const gv = await getGvWatchdogStatus();
     const tmpDir = process.platform === "win32" ? os.tmpdir() : "/tmp";
-    const callStatePath = path16.join(tmpDir, "sarah-call-state.json");
-    const missedPngPath = path16.join(tmpDir, "missed-call-debug.png");
-    const liveStatusPngPath = path16.join(tmpDir, "gv-live-status.png");
+    const callStatePath = path17.join(tmpDir, "sarah-call-state.json");
+    const missedPngPath = path17.join(tmpDir, "missed-call-debug.png");
+    const liveStatusPngPath = path17.join(tmpDir, "gv-live-status.png");
     let liveCallState = { status: "IDLE" };
     if (existsSync7(callStatePath)) {
       try {
@@ -23207,7 +24544,7 @@ function createApp() {
       missedCallDebugScreenshot: existsSync7(missedPngPath) ? missedPngPath : null,
       liveStatusScreenshot: existsSync7(liveStatusPngPath) ? liveStatusPngPath : null
     };
-    const reportPath = path16.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
+    const reportPath = path17.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
     if (existsSync7(reportPath)) {
       try {
         const parsed = JSON.parse(readFileSync7(reportPath, "utf8"));
@@ -23346,17 +24683,20 @@ function createApp() {
   app.use("/webhooks", metaSocialWebhook);
   app.use("/api/webhooks", metaSocialWebhook);
   app.use("/api/vault", tokenVaultPublicRouter);
+  app.use("/api/v1/vault", universalVaultV1Router);
+  app.use("/api/v1/universal", universalProxyV1Router);
+  app.use("/vault", vaultMagicReconnectRouter);
   app.use("/go", publicTrackingRouter);
   app.use("/api/go", publicTrackingRouter);
-  const rootPublicMediaDir = path16.join(repoRoot, "public", "media");
+  const rootPublicMediaDir = path17.join(repoRoot, "public", "media");
   if (existsSync7(rootPublicMediaDir)) {
     app.use("/media", express.static(rootPublicMediaDir, { maxAge: "7d" }));
   }
-  const mediaDir = path16.join(repoRoot, "server", "public", "media");
+  const mediaDir = path17.join(repoRoot, "server", "public", "media");
   if (existsSync7(mediaDir)) {
     app.use("/media", express.static(mediaDir, { maxAge: "7d" }));
   }
-  const widgetDir = path16.join(repoRoot, "server", "public");
+  const widgetDir = path17.join(repoRoot, "server", "public");
   if (existsSync7(widgetDir)) {
     app.use("/widget", express.static(widgetDir, { maxAge: "1h" }));
   }
@@ -23374,12 +24714,12 @@ function createApp() {
   app.use("/api/media", mediaMachineRouter);
   app.use("/api/vault", tokenVaultAdminRouter);
   app.use("/api", api);
-  const dist = path16.join(repoRoot, "client", "dist");
-  const clientPublic = path16.join(repoRoot, "client", "public");
+  const dist = path17.join(repoRoot, "client", "dist");
+  const clientPublic = path17.join(repoRoot, "client", "public");
   app.use(
     express.static(dist, {
       setHeaders(res, filePath) {
-        if (filePath.includes(`${path16.sep}assets${path16.sep}`)) {
+        if (filePath.includes(`${path17.sep}assets${path17.sep}`)) {
           res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
         } else if (filePath.endsWith("index.html")) {
           res.setHeader("Cache-Control", "no-cache");
@@ -23397,7 +24737,7 @@ function createApp() {
   }
   app.use((req, res, next) => {
     if (req.path.startsWith("/api")) return next();
-    const indexHtml = path16.join(dist, "index.html");
+    const indexHtml = path17.join(dist, "index.html");
     if (!existsSync7(indexHtml)) return next();
     res.setHeader("Cache-Control", "no-cache");
     res.sendFile("index.html", { root: dist });
@@ -23489,9 +24829,9 @@ function attachSarahWebSocket(server) {
   });
   return wss;
 }
-var entryFile = path16.resolve(fileURLToPath11(import.meta.url)).toLowerCase();
-var argvFile = process.argv[1] ? path16.resolve(process.argv[1]).toLowerCase() : "";
-var pm2ExecFile = process.env.pm_exec_path ? path16.resolve(process.env.pm_exec_path).toLowerCase() : "";
+var entryFile = path17.resolve(fileURLToPath12(import.meta.url)).toLowerCase();
+var argvFile = process.argv[1] ? path17.resolve(process.argv[1]).toLowerCase() : "";
+var pm2ExecFile = process.env.pm_exec_path ? path17.resolve(process.env.pm_exec_path).toLowerCase() : "";
 var isMain2 = process.env.NODE_ENV !== "test" && (entryFile === argvFile || entryFile === pm2ExecFile || argvFile.includes("processcontainer"));
 if (isMain2) {
   const app = createApp();
@@ -23537,7 +24877,10 @@ if (isMain2) {
     setTimeout(() => {
       void seedVaultFromEnv().then((r) => console.log(`[Universal Token Vault] Auto-seeded providers: [${r.seededProviders.join(", ")}]`)).catch(() => {
       });
+      void bootstrapInternalRootTenant(false).then((r) => console.log(`[Universal Vault v1] Tenant #0 (${r.slug}) bootstrapped: [${r.seededConnections.join(", ")}]`)).catch(() => {
+      });
       startVaultAutoRefresher();
+      startMultiTenantRefresherWorker();
     }, 3e3);
   });
   const gracefulShutdown = (sig) => {

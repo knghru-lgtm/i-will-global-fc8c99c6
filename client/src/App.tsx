@@ -336,6 +336,7 @@ export const App: React.FC = () => {
 
           {/* CRM & Portal */}
           <Route path="/login" element={<LoginPage />} />
+      <Route path="/vault-cloud" element={<UniversalTokenVaultPage />} />
           <Route path="/portal" element={<AdminPortalRoute />} />
           <Route path="/soa/:token" element={<PublicSOAPage />} />
           <Route path="/*" element={<ProtectedRoutes />} />

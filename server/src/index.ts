@@ -21,8 +21,15 @@ import { socialRouter, publicSocialRouter } from './routes/social.ts';
 import { metaSocialWebhook } from './routes/webhooksMetaSocial.ts';
 import { mediaMachineRouter, publicTrackingRouter } from './routes/mediaMachine.ts';
 import { tokenVaultPublicRouter, tokenVaultAdminRouter } from './routes/tokenVault.ts';
+import {
+  universalVaultV1Router,
+  universalProxyV1Router,
+  vaultMagicReconnectRouter,
+} from './routes/universalVaultV1.ts';
 import { seedVaultFromEnv } from '../../src/token-vault/cryptoVault.ts';
 import { startVaultAutoRefresher } from '../../src/token-vault/autoRefresher.ts';
+import { bootstrapInternalRootTenant } from '../../src/universal-vault/tenantBootstrap.ts';
+import { startMultiTenantRefresherWorker } from '../../src/universal-vault/refresherWorker.ts';
 import {
   startSarahMorningShiftScheduler,
   getOrCreateShiftDirective,
@@ -471,6 +478,9 @@ export function createApp() {
   app.use('/webhooks', metaSocialWebhook);
   app.use('/api/webhooks', metaSocialWebhook);
   app.use('/api/vault', tokenVaultPublicRouter);
+  app.use('/api/v1/vault', universalVaultV1Router);
+  app.use('/api/v1/universal', universalProxyV1Router);
+  app.use('/vault', vaultMagicReconnectRouter);
   app.use('/go', publicTrackingRouter);
   app.use('/api/go', publicTrackingRouter);
   const rootPublicMediaDir = path.join(repoRoot, 'public', 'media');
@@ -689,7 +699,11 @@ if (isMain) {
       void seedVaultFromEnv()
         .then((r) => console.log(`[Universal Token Vault] Auto-seeded providers: [${r.seededProviders.join(', ')}]`))
         .catch(() => {});
+      void bootstrapInternalRootTenant(false)
+        .then((r) => console.log(`[Universal Vault v1] Tenant #0 (${r.slug}) bootstrapped: [${r.seededConnections.join(', ')}]`))
+        .catch(() => {});
       startVaultAutoRefresher();
+      startMultiTenantRefresherWorker();
     }, 3000);
   });
 

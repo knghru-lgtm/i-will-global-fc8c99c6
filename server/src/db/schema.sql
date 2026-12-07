@@ -598,4 +598,91 @@ CREATE TABLE IF NOT EXISTS universal_token_audit_log (
 
 CREATE INDEX IF NOT EXISTS idx_vault_audit_created ON universal_token_audit_log(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_vault_clients_hash ON universal_api_clients(token_hash);
+
+-- ============================================================================
+-- DUAL-MODE UNIVERSAL API TOKEN VAULT & MULTI-TENANT SAAS PLATFORM (v1)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS vault_tenants (
+  id TEXT PRIMARY KEY,
+  slug TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  plan_tier TEXT NOT NULL DEFAULT 'starter' CHECK (plan_tier IN ('starter', 'growth', 'enterprise', 'internal_root')),
+  monthly_quota INTEGER NOT NULL DEFAULT 25000,
+  rate_limit_per_min INTEGER NOT NULL DEFAULT 120,
+  encrypted_dek TEXT NOT NULL,
+  dek_iv_hex TEXT NOT NULL,
+  dek_tag_hex TEXT NOT NULL,
+  owner_email TEXT,
+  stripe_customer_id TEXT,
+  webhook_url TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS vault_tenant_members (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES vault_tenants(id) ON DELETE CASCADE,
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'owner',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS vault_provider_connections (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES vault_tenants(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  auth_type TEXT NOT NULL DEFAULT 'oauth2' CHECK (auth_type IN ('oauth2', 'api_key', 'bearer')),
+  base_url TEXT,
+  encrypted_secret TEXT NOT NULL,
+  secret_iv_hex TEXT NOT NULL,
+  secret_tag_hex TEXT NOT NULL,
+  byo_oauth_client_id TEXT,
+  scopes JSONB NOT NULL DEFAULT '[]'::jsonb,
+  expires_at TIMESTAMPTZ,
+  health_status TEXT NOT NULL DEFAULT 'healthy',
+  last_verified_at TIMESTAMPTZ,
+  last_error TEXT,
+  ai_diagnosis TEXT,
+  reconnect_token TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, provider)
+);
+
+CREATE TABLE IF NOT EXISTS vault_universal_tokens (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES vault_tenants(id) ON DELETE CASCADE,
+  label TEXT NOT NULL,
+  environment TEXT NOT NULL DEFAULT 'live' CHECK (environment IN ('live', 'test', 'iwg')),
+  token_prefix TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  allowed_providers JSONB NOT NULL DEFAULT '["*"]'::jsonb,
+  allowed_methods JSONB NOT NULL DEFAULT '["GET","POST","PUT","PATCH","DELETE"]'::jsonb,
+  rate_limit_per_min INTEGER NOT NULL DEFAULT 120,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  last_used_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS vault_usage_ledger (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES vault_tenants(id) ON DELETE CASCADE,
+  token_id TEXT,
+  connection_id TEXT,
+  provider TEXT NOT NULL,
+  method TEXT NOT NULL,
+  endpoint_path TEXT NOT NULL,
+  status_code INTEGER NOT NULL DEFAULT 200,
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  error_detail TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_v_conn_tenant ON vault_provider_connections(tenant_id, provider);
+CREATE INDEX IF NOT EXISTS idx_v_tok_hash ON vault_universal_tokens(token_hash);
+CREATE INDEX IF NOT EXISTS idx_v_tok_tenant ON vault_universal_tokens(tenant_id, active);
+CREATE INDEX IF NOT EXISTS idx_v_usage_tenant_date ON vault_usage_ledger(tenant_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_social_playbook_active ON social_winning_playbook(dimension, active, win_rate_lift DESC);
