@@ -20,6 +20,9 @@ import { ericaRouter } from './routes/ericaRouter.ts';
 import { socialRouter, publicSocialRouter } from './routes/social.ts';
 import { metaSocialWebhook } from './routes/webhooksMetaSocial.ts';
 import { mediaMachineRouter, publicTrackingRouter } from './routes/mediaMachine.ts';
+import { tokenVaultPublicRouter, tokenVaultAdminRouter } from './routes/tokenVault.ts';
+import { seedVaultFromEnv } from '../../src/token-vault/cryptoVault.ts';
+import { startVaultAutoRefresher } from '../../src/token-vault/autoRefresher.ts';
 import {
   startSarahMorningShiftScheduler,
   getOrCreateShiftDirective,
@@ -467,6 +470,7 @@ export function createApp() {
   app.use('/api/public', publicSocialRouter);
   app.use('/webhooks', metaSocialWebhook);
   app.use('/api/webhooks', metaSocialWebhook);
+  app.use('/api/vault', tokenVaultPublicRouter);
   app.use('/go', publicTrackingRouter);
   app.use('/api/go', publicTrackingRouter);
   const rootPublicMediaDir = path.join(repoRoot, 'public', 'media');
@@ -495,6 +499,7 @@ export function createApp() {
   app.use('/api/social', socialRouter);
   app.use('/api/media-machine', mediaMachineRouter);
   app.use('/api/media', mediaMachineRouter);
+  app.use('/api/vault', tokenVaultAdminRouter);
   app.use('/api', api);
 
   // Serve the built 100% online web app on Google Cloud (https://iwillglobal.com & https://voice.iwillglobal.com)
@@ -680,6 +685,12 @@ if (isMain) {
       .catch((err) => console.error('Erica Agent Manager scheduler error:', err?.message));
 
     startSarahMorningShiftScheduler();
+    setTimeout(() => {
+      void seedVaultFromEnv()
+        .then((r) => console.log(`[Universal Token Vault] Auto-seeded providers: [${r.seededProviders.join(', ')}]`))
+        .catch(() => {});
+      startVaultAutoRefresher();
+    }, 3000);
   });
 
   const gracefulShutdown = (sig: string) => {

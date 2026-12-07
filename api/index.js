@@ -10623,8 +10623,8 @@ import net from "node:net";
 import os from "node:os";
 import { WebSocketServer } from "ws";
 import { existsSync as existsSync7, readFileSync as readFileSync7 } from "node:fs";
-import path15 from "node:path";
-import { fileURLToPath as fileURLToPath10 } from "node:url";
+import path16 from "node:path";
+import { fileURLToPath as fileURLToPath11 } from "node:url";
 
 // server/src/routes/records.ts
 init_db();
@@ -21730,10 +21730,943 @@ publicTrackingRouter.post("/:trackingCode/lead", async (req, res) => {
   }
 });
 
+// server/src/routes/tokenVault.ts
+init_db();
+import { Router as Router11 } from "express";
+
+// src/token-vault/cryptoVault.ts
+init_db();
+import crypto9 from "node:crypto";
+import fs9 from "node:fs";
+import path15 from "node:path";
+import { fileURLToPath as fileURLToPath10 } from "node:url";
+var __dirname8 = path15.dirname(fileURLToPath10(import.meta.url));
+var VAULT_REPO_ROOT = path15.basename(__dirname8) === "api" ? path15.resolve(__dirname8, "..") : path15.resolve(__dirname8, "..", "..");
+var PUBLIC_VAULT_BASE_URL = "https://voice.iwillglobal.com";
+function ensureVaultMasterKeyHex() {
+  const existing = String(process.env.VAULT_MASTER_KEY_HEX || "").trim();
+  if (/^[0-9a-fA-F]{64}$/.test(existing)) return existing;
+  const envPath = path15.join(VAULT_REPO_ROOT, ".env");
+  try {
+    if (fs9.existsSync(envPath)) {
+      const raw = fs9.readFileSync(envPath, "utf8");
+      const m = raw.match(/^VAULT_MASTER_KEY_HEX=["']?([0-9a-fA-F]{64})["']?$/m);
+      if (m) {
+        process.env.VAULT_MASTER_KEY_HEX = m[1];
+        return m[1];
+      }
+    }
+  } catch {
+  }
+  const generated = crypto9.randomBytes(32).toString("hex");
+  process.env.VAULT_MASTER_KEY_HEX = generated;
+  try {
+    fs9.appendFileSync(envPath, `
+VAULT_MASTER_KEY_HEX="${generated}"
+`, "utf8");
+    try {
+      fs9.chmodSync(envPath, 384);
+    } catch {
+    }
+  } catch {
+  }
+  return generated;
+}
+function sha256Hex(input) {
+  return crypto9.createHash("sha256").update(input, "utf8").digest("hex");
+}
+function encryptJsonPayload(payload) {
+  const key = Buffer.from(ensureVaultMasterKeyHex(), "hex");
+  const iv = crypto9.randomBytes(12);
+  const cipher = crypto9.createCipheriv("aes-256-gcm", key, iv);
+  const enc = Buffer.concat([cipher.update(JSON.stringify(payload), "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    encrypted_payload: enc.toString("base64"),
+    iv_hex: iv.toString("hex"),
+    auth_tag_hex: tag.toString("hex")
+  };
+}
+function decryptJsonPayload(encrypted_payload, iv_hex, auth_tag_hex) {
+  const key = Buffer.from(ensureVaultMasterKeyHex(), "hex");
+  const decipher = crypto9.createDecipheriv("aes-256-gcm", key, Buffer.from(iv_hex, "hex"));
+  decipher.setAuthTag(Buffer.from(auth_tag_hex, "hex"));
+  const dec = Buffer.concat([
+    decipher.update(Buffer.from(encrypted_payload, "base64")),
+    decipher.final()
+  ]);
+  return JSON.parse(dec.toString("utf8"));
+}
+async function logVaultAudit(entry) {
+  await insert("universal_token_audit_log", {
+    id: `va-${crypto9.randomBytes(5).toString("hex")}`,
+    client_id: entry.clientId || null,
+    client_name: entry.clientName || "system",
+    provider: entry.provider,
+    action: entry.action,
+    status_code: entry.statusCode ?? 200,
+    detail: entry.detail ? String(entry.detail).slice(0, 500) : null,
+    created_at: (/* @__PURE__ */ new Date()).toISOString()
+  }).catch(() => {
+  });
+}
+async function mintUniversalClientToken(params) {
+  const cleanName = String(params.clientName || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+  const existing = await q("SELECT * FROM universal_api_clients WHERE client_name = $1 LIMIT 1", [cleanName]).catch(
+    () => ({ rows: [] })
+  );
+  if (existing.rows[0] && !params.rotateIfExists) {
+    return {
+      rawToken: null,
+      client: existing.rows[0],
+      alreadyExisted: true
+    };
+  }
+  const rawToken = `iwg_univ_live_${crypto9.randomBytes(24).toString("hex")}`;
+  const tokenPrefix = rawToken.slice(0, 22);
+  const tokenHash = sha256Hex(rawToken);
+  const providers = params.allowedProviders.length > 0 ? params.allowedProviders : ["*"];
+  if (existing.rows[0]) {
+    await q(
+      `UPDATE universal_api_clients
+       SET token_prefix = $2, token_hash = $3, allowed_providers = $4::jsonb, role = $5, active = TRUE
+       WHERE client_name = $1`,
+      [cleanName, tokenPrefix, tokenHash, JSON.stringify(providers), params.role || "service"]
+    );
+  } else {
+    await insert("universal_api_clients", {
+      id: `uac-${crypto9.randomBytes(4).toString("hex")}`,
+      client_name: cleanName,
+      token_prefix: tokenPrefix,
+      token_hash: tokenHash,
+      allowed_providers: JSON.stringify(providers),
+      role: params.role || "service",
+      active: true,
+      created_at: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  }
+  const saved = await q("SELECT * FROM universal_api_clients WHERE client_name = $1 LIMIT 1", [cleanName]);
+  await logVaultAudit({
+    clientId: saved.rows[0]?.id,
+    clientName: cleanName,
+    provider: "vault",
+    action: existing.rows[0] ? "rotate_universal_token" : "mint_universal_token",
+    detail: `Scoped providers: ${providers.join(", ")}`
+  });
+  return {
+    rawToken,
+    client: saved.rows[0],
+    alreadyExisted: false
+  };
+}
+async function verifyUniversalToken(rawToken, requiredProvider) {
+  const token = String(rawToken || "").trim();
+  if (!token.startsWith("iwg_univ_live_")) {
+    return { ok: false, error: "Invalid universal token format" };
+  }
+  const hash = sha256Hex(token);
+  const res = await q("SELECT * FROM universal_api_clients WHERE token_hash = $1 AND active = TRUE LIMIT 1", [hash]).catch(
+    () => ({ rows: [] })
+  );
+  const client2 = res.rows[0];
+  if (!client2) {
+    return { ok: false, error: "Universal token not found or revoked" };
+  }
+  const allowed = Array.isArray(client2.allowed_providers) ? client2.allowed_providers : JSON.parse(String(client2.allowed_providers || '["*"]'));
+  if (requiredProvider && !allowed.includes("*") && !allowed.includes(requiredProvider)) {
+    return { ok: false, error: `Client "${client2.client_name}" is not scoped for provider "${requiredProvider}"` };
+  }
+  await q("UPDATE universal_api_clients SET last_used_at = now() WHERE id = $1", [client2.id]).catch(() => {
+  });
+  return { ok: true, client: { ...client2, allowed_providers: allowed } };
+}
+async function storeProviderCredential(params) {
+  const enc = encryptJsonPayload(params.payload);
+  const existing = await q("SELECT provider FROM provider_credential_vault WHERE provider = $1 LIMIT 1", [
+    params.provider
+  ]).catch(() => ({ rows: [] }));
+  const reauth = params.reauthUrl !== void 0 ? params.reauthUrl : params.authType === "oauth2" ? `${PUBLIC_VAULT_BASE_URL}/api/vault/oauth/${params.provider}/start` : null;
+  if (existing.rows[0]) {
+    await q(
+      `UPDATE provider_credential_vault
+       SET display_name = $2, auth_type = $3, encrypted_payload = $4, iv_hex = $5, auth_tag_hex = $6,
+           scopes = $7::jsonb, expires_at = $8, health_status = $9, last_verified_at = now(),
+           last_error = $10, ai_diagnosis = $11, reauth_url = $12, updated_at = now()
+       WHERE provider = $1`,
+      [
+        params.provider,
+        params.displayName,
+        params.authType,
+        enc.encrypted_payload,
+        enc.iv_hex,
+        enc.auth_tag_hex,
+        JSON.stringify(params.scopes || []),
+        params.expiresAt || null,
+        params.healthStatus || "healthy",
+        params.lastError || null,
+        params.aiDiagnosis || null,
+        reauth
+      ]
+    );
+  } else {
+    await insert("provider_credential_vault", {
+      provider: params.provider,
+      display_name: params.displayName,
+      auth_type: params.authType,
+      encrypted_payload: enc.encrypted_payload,
+      iv_hex: enc.iv_hex,
+      auth_tag_hex: enc.auth_tag_hex,
+      scopes: JSON.stringify(params.scopes || []),
+      expires_at: params.expiresAt || null,
+      health_status: params.healthStatus || "healthy",
+      last_verified_at: (/* @__PURE__ */ new Date()).toISOString(),
+      last_error: params.lastError || null,
+      ai_diagnosis: params.aiDiagnosis || null,
+      reauth_url: reauth,
+      updated_at: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  }
+  if (params.hotSyncEnv) {
+    hotSyncProviderToEnv(params.provider, params.payload);
+  }
+}
+async function getProviderCredential(provider) {
+  const res = await q("SELECT * FROM provider_credential_vault WHERE provider = $1 LIMIT 1", [provider]).catch(() => ({
+    rows: []
+  }));
+  const row = res.rows[0];
+  if (!row) return null;
+  try {
+    const payload = decryptJsonPayload(row.encrypted_payload, row.iv_hex, row.auth_tag_hex);
+    const scopes = Array.isArray(row.scopes) ? row.scopes : JSON.parse(String(row.scopes || "[]"));
+    return {
+      provider: row.provider,
+      display_name: row.display_name,
+      auth_type: row.auth_type,
+      payload,
+      scopes,
+      expires_at: row.expires_at ? new Date(row.expires_at).toISOString() : null,
+      health_status: row.health_status,
+      last_verified_at: row.last_verified_at ? new Date(row.last_verified_at).toISOString() : null,
+      last_error: row.last_error,
+      ai_diagnosis: row.ai_diagnosis,
+      reauth_url: row.reauth_url,
+      updated_at: row.updated_at ? new Date(row.updated_at).toISOString() : (/* @__PURE__ */ new Date()).toISOString()
+    };
+  } catch {
+    return null;
+  }
+}
+async function listProviderCredentialsMetadata() {
+  const res = await q(
+    `SELECT provider, display_name, auth_type, scopes, expires_at, health_status,
+            last_verified_at, last_error, ai_diagnosis, reauth_url, updated_at
+     FROM provider_credential_vault
+     ORDER BY provider ASC`
+  ).catch(() => ({ rows: [] }));
+  return res.rows.map((r) => ({
+    ...r,
+    scopes: Array.isArray(r.scopes) ? r.scopes : JSON.parse(String(r.scopes || "[]"))
+  }));
+}
+async function listUniversalClients() {
+  const res = await q(
+    `SELECT id, client_name, token_prefix, allowed_providers, role, active, last_used_at, created_at
+     FROM universal_api_clients
+     ORDER BY created_at ASC`
+  ).catch(() => ({ rows: [] }));
+  return res.rows.map((r) => ({
+    ...r,
+    allowed_providers: Array.isArray(r.allowed_providers) ? r.allowed_providers : JSON.parse(String(r.allowed_providers || '["*"]'))
+  }));
+}
+function upsertEnvKey(envPath, key, value) {
+  if (!value) return;
+  try {
+    let raw = fs9.existsSync(envPath) ? fs9.readFileSync(envPath, "utf8") : "";
+    const escaped = value.replace(/"/g, '\\"');
+    const line = `${key}="${escaped}"`;
+    const re = new RegExp(`^${key}=.*$`, "m");
+    raw = re.test(raw) ? raw.replace(re, line) : `${raw.trimEnd()}
+${line}
+`;
+    fs9.writeFileSync(envPath, raw, "utf8");
+    try {
+      fs9.chmodSync(envPath, 384);
+    } catch {
+    }
+    process.env[key] = value;
+  } catch {
+  }
+}
+function hotSyncProviderToEnv(provider, payload) {
+  const envPath = path15.join(VAULT_REPO_ROOT, ".env");
+  if (provider === "meta" && payload.access_token) {
+    upsertEnvKey(envPath, "FACEBOOK_PAGE_ACCESS_TOKEN", payload.access_token);
+    upsertEnvKey(envPath, "INSTAGRAM_ACCESS_TOKEN", payload.access_token);
+  } else if (provider === "gemini" && payload.api_key) {
+    upsertEnvKey(envPath, "GEMINI_API_KEY", payload.api_key);
+    upsertEnvKey(envPath, "GOOGLE_GENAI_API_KEY", payload.api_key);
+  } else if (provider === "google_workspace") {
+    if (payload.access_token) upsertEnvKey(envPath, "GOOGLE_ACCESS_TOKEN", payload.access_token);
+    if (payload.refresh_token) upsertEnvKey(envPath, "GOOGLE_REFRESH_TOKEN", payload.refresh_token);
+  } else if (provider === "youtube") {
+    if (payload.access_token) upsertEnvKey(envPath, "YOUTUBE_ACCESS_TOKEN", payload.access_token);
+    if (payload.refresh_token) upsertEnvKey(envPath, "YOUTUBE_REFRESH_TOKEN", payload.refresh_token);
+  }
+}
+async function seedVaultFromEnv() {
+  ensureVaultMasterKeyHex();
+  const seededProviders = [];
+  const metaToken = String(process.env.FACEBOOK_PAGE_ACCESS_TOKEN || process.env.INSTAGRAM_ACCESS_TOKEN || "").trim();
+  if (metaToken) {
+    await storeProviderCredential({
+      provider: "meta",
+      displayName: "Meta (Facebook Page + Instagram Business)",
+      authType: "oauth2",
+      payload: {
+        access_token: metaToken,
+        page_id: String(process.env.FACEBOOK_PAGE_ID || "107201877374484"),
+        ig_account_id: String(process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID || "17841422862447554"),
+        app_id: String(process.env.META_APP_ID || "1691454712578082"),
+        app_secret: String(process.env.META_APP_SECRET || "")
+      },
+      scopes: [
+        "pages_show_list",
+        "pages_read_engagement",
+        "pages_manage_posts",
+        "instagram_basic",
+        "instagram_content_publish",
+        "instagram_manage_comments"
+      ],
+      expiresAt: null,
+      // Permanent Page token (expires_at: 0)
+      healthStatus: "healthy"
+    });
+    seededProviders.push("meta");
+  }
+  const geminiKey = String(
+    process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || process.env.GOOGLE_API_KEY || ""
+  ).trim();
+  if (geminiKey) {
+    await storeProviderCredential({
+      provider: "gemini",
+      displayName: "Google Gemini AI (2.5 Pro / Flash / Live / Image)",
+      authType: "api_key",
+      payload: { api_key: geminiKey },
+      scopes: ["gemini.generate", "gemini.live", "gemini.tts.vindemiatrix", "gemini.image"],
+      expiresAt: null,
+      healthStatus: "healthy"
+    });
+    seededProviders.push("gemini");
+  }
+  const gClientId = String(process.env.GOOGLE_CLIENT_ID || "").trim();
+  const gRefresh = String(process.env.GOOGLE_REFRESH_TOKEN || "").trim();
+  const gAccess = String(process.env.GOOGLE_ACCESS_TOKEN || "").trim();
+  if (gClientId || gRefresh || gAccess) {
+    await storeProviderCredential({
+      provider: "google_workspace",
+      displayName: "Google Workspace (Calendar & Gmail)",
+      authType: "oauth2",
+      payload: {
+        client_id: gClientId,
+        client_secret: String(process.env.GOOGLE_CLIENT_SECRET || ""),
+        refresh_token: gRefresh,
+        access_token: gAccess
+      },
+      scopes: ["https://www.googleapis.com/auth/calendar", "https://www.googleapis.com/auth/gmail.send"],
+      expiresAt: gAccess ? new Date(Date.now() + 55 * 60 * 1e3).toISOString() : null,
+      healthStatus: gRefresh || gAccess ? "healthy" : "needs_reauth",
+      lastError: gRefresh || gAccess ? null : "OAuth consent not completed yet \u2014 click Connect in 1 Click."
+    });
+    seededProviders.push("google_workspace");
+  } else {
+    await storeProviderCredential({
+      provider: "google_workspace",
+      displayName: "Google Workspace (Calendar & Gmail)",
+      authType: "oauth2",
+      payload: {},
+      scopes: ["https://www.googleapis.com/auth/calendar", "https://www.googleapis.com/auth/gmail.send"],
+      expiresAt: null,
+      healthStatus: "needs_reauth",
+      lastError: "Click Connect / Repair in 1 Click to authorize Google Calendar & Gmail."
+    });
+  }
+  const ytRefresh = String(process.env.YOUTUBE_REFRESH_TOKEN || gRefresh || "").trim();
+  const ytAccess = String(process.env.YOUTUBE_ACCESS_TOKEN || "").trim();
+  await storeProviderCredential({
+    provider: "youtube",
+    displayName: "YouTube Data API v3 (Shorts & Channel)",
+    authType: "oauth2",
+    payload: {
+      client_id: gClientId,
+      client_secret: String(process.env.GOOGLE_CLIENT_SECRET || ""),
+      refresh_token: ytRefresh,
+      access_token: ytAccess
+    },
+    scopes: ["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.readonly"],
+    expiresAt: null,
+    healthStatus: ytRefresh || ytAccess ? "healthy" : "needs_reauth",
+    lastError: ytRefresh || ytAccess ? null : "Click Connect / Repair in 1 Click to authorize YouTube Shorts uploads."
+  });
+  seededProviders.push("youtube");
+  const defaultClients = [
+    { clientName: "sarah-server", allowedProviders: ["gemini", "google_workspace", "meta"], role: "voice_agent" },
+    { clientName: "erica-server", allowedProviders: ["gemini", "google_workspace"], role: "executive_assistant" },
+    { clientName: "iwg-social-scheduler", allowedProviders: ["meta", "gemini", "youtube"], role: "media_engine" },
+    { clientName: "iwg-crm", allowedProviders: ["meta", "gemini", "google_workspace", "youtube"], role: "crm_app" },
+    { clientName: "antigravity-admin", allowedProviders: ["*"], role: "master_admin" }
+  ];
+  const mintedClients = [];
+  for (const c of defaultClients) {
+    const res = await mintUniversalClientToken(c);
+    mintedClients.push({
+      clientName: c.clientName,
+      rawToken: res.rawToken,
+      tokenPrefix: res.client.token_prefix
+    });
+  }
+  return { seededProviders, mintedClients };
+}
+
+// src/token-vault/oauthBroker.ts
+import crypto10 from "node:crypto";
+
+// src/token-vault/autoRefresher.ts
+init_db();
+var GRAPH_FB = "https://graph.facebook.com/v21.0";
+async function runAiScopeDoctor(provider, statusCode, errorMessage) {
+  const reauthUrl = `${PUBLIC_VAULT_BASE_URL}/api/vault/oauth/${provider}/start`;
+  let diagnosis = `Provider "${provider}" returned HTTP ${statusCode}: ${errorMessage}. Click Re-Connect in 1 Click to refresh permissions.`;
+  let missingScope = "unknown";
+  const geminiKey = String(process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || "").trim();
+  if (geminiKey) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
+          geminiKey
+        )}`,
+        {
+          method: "POST",
+          signal: AbortSignal.timeout(12e3),
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  {
+                    text: `You are an OAuth2 & API Scope Doctor. Diagnose this credential error for provider "${provider}" (HTTP ${statusCode}): "${errorMessage}".
+Return STRICT JSON: {"missingScope": "exact_scope_or_token_issue", "diagnosis": "1 crisp actionable sentence for the admin"}`
+                  }
+                ]
+              }
+            ],
+            generationConfig: { responseMimeType: "application/json" }
+          })
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (res.ok && raw) {
+        const p = JSON.parse(raw);
+        if (p.diagnosis) diagnosis = String(p.diagnosis);
+        if (p.missingScope) missingScope = String(p.missingScope);
+      }
+    } catch {
+    }
+  }
+  await q(
+    `UPDATE provider_credential_vault
+     SET health_status = 'needs_reauth', last_error = $2, ai_diagnosis = $3, reauth_url = $4, updated_at = now()
+     WHERE provider = $1`,
+    [provider, errorMessage.slice(0, 400), diagnosis, reauthUrl]
+  ).catch(() => {
+  });
+  await logVaultAudit({
+    provider,
+    action: "ai_scope_doctor_diagnosis",
+    statusCode,
+    detail: `${missingScope}: ${diagnosis}`
+  });
+  return { diagnosis, missingScope, reauthUrl };
+}
+async function refreshGoogleOAuthToken(provider) {
+  const cred = await getProviderCredential(provider);
+  if (!cred?.payload?.refresh_token) return false;
+  const clientId = cred.payload.client_id || String(process.env.GOOGLE_CLIENT_ID || "");
+  const clientSecret = cred.payload.client_secret || String(process.env.GOOGLE_CLIENT_SECRET || "");
+  if (!clientId || !clientSecret) return false;
+  try {
+    const res = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      signal: AbortSignal.timeout(12e3),
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        refresh_token: cred.payload.refresh_token,
+        grant_type: "refresh_token"
+      }).toString()
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.access_token) {
+      await runAiScopeDoctor(provider, res.status, data?.error_description || data?.error || "Refresh token rejected");
+      return false;
+    }
+    const expiresAt = new Date(Date.now() + Number(data.expires_in || 3500) * 1e3).toISOString();
+    await storeProviderCredential({
+      provider,
+      displayName: cred.display_name,
+      authType: "oauth2",
+      payload: {
+        ...cred.payload,
+        access_token: String(data.access_token)
+      },
+      scopes: cred.scopes,
+      expiresAt,
+      healthStatus: "healthy",
+      hotSyncEnv: true
+    });
+    await logVaultAudit({ provider, action: "proactive_token_refresh", detail: `Refreshed until ${expiresAt}` });
+    return true;
+  } catch (err) {
+    await runAiScopeDoctor(provider, 500, err?.message || "Refresh network failure");
+    return false;
+  }
+}
+async function verifyMetaTokenHealth() {
+  const cred = await getProviderCredential("meta");
+  if (!cred?.payload?.access_token) return false;
+  const appAccessToken = String(process.env.META_APP_ACCESS_TOKEN || "").trim() || (cred.payload.app_id && cred.payload.app_secret ? `${cred.payload.app_id}|${cred.payload.app_secret}` : "");
+  try {
+    const url = appAccessToken ? `${GRAPH_FB}/debug_token?input_token=${encodeURIComponent(cred.payload.access_token)}&access_token=${encodeURIComponent(appAccessToken)}` : `${GRAPH_FB}/me?fields=id,name&access_token=${encodeURIComponent(cred.payload.access_token)}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(12e3) });
+    const data = await res.json().catch(() => ({}));
+    const isValid = appAccessToken ? Boolean(data?.data?.is_valid) : Boolean(res.ok && data?.id);
+    if (!isValid) {
+      const msg = data?.data?.error?.message || data?.error?.message || "Meta token invalid or expired";
+      await runAiScopeDoctor("meta", res.status || 401, msg);
+      return false;
+    }
+    const expUnix = Number(data?.data?.expires_at || 0);
+    const expiresAt = expUnix > 0 ? new Date(expUnix * 1e3).toISOString() : null;
+    await q(
+      `UPDATE provider_credential_vault
+       SET health_status = 'healthy', expires_at = $2, last_verified_at = now(), last_error = NULL, ai_diagnosis = NULL, updated_at = now()
+       WHERE provider = 'meta'`,
+      [expiresAt]
+    ).catch(() => {
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+var refresherStarted = false;
+var lastMetaCheckMs = 0;
+async function runVaultHealthAndRefreshCycle() {
+  const providers = await listProviderCredentialsMetadata();
+  let refreshed = 0;
+  for (const p of providers) {
+    if (p.provider === "google_workspace" || p.provider === "youtube") {
+      const expMs = p.expires_at ? new Date(p.expires_at).getTime() : 0;
+      if (expMs > 0 && expMs - Date.now() < 20 * 60 * 1e3) {
+        const ok = await refreshGoogleOAuthToken(p.provider);
+        if (ok) refreshed += 1;
+      }
+    }
+  }
+  if (Date.now() - lastMetaCheckMs > 24 * 60 * 60 * 1e3) {
+    lastMetaCheckMs = Date.now();
+    await verifyMetaTokenHealth();
+  }
+  return { checked: providers.length, refreshed };
+}
+function startVaultAutoRefresher() {
+  if (refresherStarted || process.env.NODE_ENV === "test") return;
+  refresherStarted = true;
+  console.log("[Universal Token Vault] Started 10-minute background Auto-Refresher & AI Scope Doctor.");
+  setTimeout(() => {
+    void runVaultHealthAndRefreshCycle().catch(() => {
+    });
+  }, 15e3);
+  setInterval(() => {
+    void runVaultHealthAndRefreshCycle().catch(
+      (err) => console.error("[Universal Token Vault] Refresher error:", err?.message || err)
+    );
+  }, 10 * 60 * 1e3);
+}
+
+// src/token-vault/oauthBroker.ts
+var GRAPH_FB2 = "https://graph.facebook.com/v21.0";
+var OAUTH_CALLBACK_DOCS = {
+  meta: `${PUBLIC_VAULT_BASE_URL}/api/vault/oauth/meta/callback`,
+  google_workspace: `${PUBLIC_VAULT_BASE_URL}/api/vault/oauth/google_workspace/callback`,
+  youtube: `${PUBLIC_VAULT_BASE_URL}/api/vault/oauth/youtube/callback`
+};
+function buildOAuthStartUrl(provider) {
+  const state2 = crypto10.randomBytes(12).toString("hex");
+  if (provider === "meta") {
+    const appId = String(process.env.META_APP_ID || "1691454712578082").trim();
+    const scopes = [
+      "pages_show_list",
+      "pages_read_engagement",
+      "pages_manage_posts",
+      "instagram_basic",
+      "instagram_content_publish",
+      "leads_retrieval"
+    ].join(",");
+    const url = `https://www.facebook.com/v21.0/dialog/oauth?client_id=${encodeURIComponent(appId)}&redirect_uri=${encodeURIComponent(OAUTH_CALLBACK_DOCS.meta)}&state=${state2}&scope=${encodeURIComponent(scopes)}&response_type=code`;
+    return { ok: true, url };
+  }
+  if (provider === "google_workspace" || provider === "youtube") {
+    const clientId = String(process.env.GOOGLE_CLIENT_ID || "").trim();
+    if (!clientId) {
+      return { ok: false, error: "GOOGLE_CLIENT_ID is not configured in .env yet." };
+    }
+    const scopes = provider === "youtube" ? ["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.readonly"] : ["https://www.googleapis.com/auth/calendar", "https://www.googleapis.com/auth/gmail.send"];
+    const redirectUri2 = provider === "youtube" ? OAUTH_CALLBACK_DOCS.youtube : OAUTH_CALLBACK_DOCS.google_workspace;
+    const url = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri2)}&response_type=code&scope=${encodeURIComponent(scopes.join(" "))}&access_type=offline&prompt=consent&state=${state2}`;
+    return { ok: true, url };
+  }
+  return { ok: false, error: `Unsupported OAuth provider: ${provider}` };
+}
+async function handleOAuthCallback(provider, code) {
+  if (!code) return { ok: false, message: "Missing OAuth authorization code." };
+  if (provider === "meta") {
+    const appId = String(process.env.META_APP_ID || "1691454712578082").trim();
+    const appSecret = String(process.env.META_APP_SECRET || "").trim();
+    if (!appSecret) return { ok: false, message: "META_APP_SECRET missing in .env" };
+    const tokenRes = await fetch(
+      `${GRAPH_FB2}/oauth/access_token?client_id=${encodeURIComponent(appId)}&redirect_uri=${encodeURIComponent(
+        OAUTH_CALLBACK_DOCS.meta
+      )}&client_secret=${encodeURIComponent(appSecret)}&code=${encodeURIComponent(code)}`
+    );
+    const tokenData = await tokenRes.json().catch(() => ({}));
+    if (!tokenRes.ok || !tokenData?.access_token) {
+      return { ok: false, message: tokenData?.error?.message || "Meta OAuth code exchange failed" };
+    }
+    const llRes = await fetch(
+      `${GRAPH_FB2}/oauth/access_token?grant_type=fb_exchange_token&client_id=${encodeURIComponent(
+        appId
+      )}&client_secret=${encodeURIComponent(appSecret)}&fb_exchange_token=${encodeURIComponent(tokenData.access_token)}`
+    );
+    const llData = await llRes.json().catch(() => ({}));
+    const longLivedUserToken = String(llData?.access_token || tokenData.access_token);
+    const accRes = await fetch(
+      `${GRAPH_FB2}/me/accounts?fields=id,name,access_token,instagram_business_account&access_token=${encodeURIComponent(
+        longLivedUserToken
+      )}`
+    );
+    const accData = await accRes.json().catch(() => ({}));
+    const targetPageId = String(process.env.FACEBOOK_PAGE_ID || "107201877374484");
+    const page = (accData?.data || []).find((p) => String(p.id) === targetPageId) || (accData?.data || [])[0];
+    const permanentPageToken = String(page?.access_token || longLivedUserToken);
+    const igId = String(page?.instagram_business_account?.id || process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID || "17841422862447554");
+    await storeProviderCredential({
+      provider: "meta",
+      displayName: "Meta (Facebook Page + Instagram Business)",
+      authType: "oauth2",
+      payload: {
+        access_token: permanentPageToken,
+        page_id: String(page?.id || targetPageId),
+        ig_account_id: igId,
+        app_id: appId,
+        app_secret: appSecret
+      },
+      scopes: [
+        "pages_show_list",
+        "pages_read_engagement",
+        "pages_manage_posts",
+        "instagram_basic",
+        "instagram_content_publish",
+        "leads_retrieval"
+      ],
+      expiresAt: null,
+      healthStatus: "healthy",
+      hotSyncEnv: true
+    });
+    await logVaultAudit({ provider: "meta", action: "oauth_callback_success", detail: `Derived permanent Page token for ${page?.id || targetPageId}` });
+    return { ok: true, message: "Meta permanent Page & Instagram token vaulted and hot-synced!" };
+  }
+  if (provider === "google_workspace" || provider === "youtube") {
+    const clientId = String(process.env.GOOGLE_CLIENT_ID || "").trim();
+    const clientSecret = String(process.env.GOOGLE_CLIENT_SECRET || "").trim();
+    const redirectUri2 = provider === "youtube" ? OAUTH_CALLBACK_DOCS.youtube : OAUTH_CALLBACK_DOCS.google_workspace;
+    const tRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code,
+        client_id: clientId,
+        client_secret: clientSecret,
+        redirect_uri: redirectUri2,
+        grant_type: "authorization_code"
+      }).toString()
+    });
+    const tData = await tRes.json().catch(() => ({}));
+    if (!tRes.ok || !tData?.access_token) {
+      return { ok: false, message: tData?.error_description || tData?.error || "Google OAuth exchange failed" };
+    }
+    const expiresAt = new Date(Date.now() + Number(tData.expires_in || 3500) * 1e3).toISOString();
+    const existing = await getProviderCredential(provider);
+    const refreshToken = String(tData.refresh_token || existing?.payload?.refresh_token || "");
+    const scopes = String(tData.scope || "").split(/\s+/).filter(Boolean);
+    await storeProviderCredential({
+      provider,
+      displayName: provider === "youtube" ? "YouTube Data API v3 (Shorts & Channel)" : "Google Workspace (Calendar & Gmail)",
+      authType: "oauth2",
+      payload: {
+        client_id: clientId,
+        client_secret: clientSecret,
+        access_token: String(tData.access_token),
+        refresh_token: refreshToken
+      },
+      scopes: scopes.length > 0 ? scopes : existing?.scopes || [],
+      expiresAt,
+      healthStatus: "healthy",
+      hotSyncEnv: true
+    });
+    await logVaultAudit({ provider, action: "oauth_callback_success", detail: `Stored offline refresh token=${Boolean(refreshToken)}` });
+    return { ok: true, message: `${provider} OAuth credentials vaulted and hot-synced!` };
+  }
+  return { ok: false, message: `Unsupported provider: ${provider}` };
+}
+async function proxyProviderRequest(opts) {
+  let cred = await getProviderCredential(opts.provider);
+  if (!cred) {
+    return { status: 404, data: { ok: false, error: `Provider "${opts.provider}" not found in vault.` } };
+  }
+  if ((opts.provider === "google_workspace" || opts.provider === "youtube") && cred.payload.refresh_token) {
+    const expMs = cred.expires_at ? new Date(cred.expires_at).getTime() : 0;
+    if (!cred.payload.access_token || expMs > 0 && expMs - Date.now() < 20 * 60 * 1e3) {
+      await refreshGoogleOAuthToken(opts.provider);
+      cred = await getProviderCredential(opts.provider) || cred;
+    }
+  }
+  const cleanSub = String(opts.subPath || "").replace(/^\/+/, "");
+  const qs = opts.queryString ? opts.queryString.startsWith("?") ? opts.queryString : `?${opts.queryString}` : "";
+  let targetUrl = "";
+  const headers = { Accept: "application/json" };
+  if (opts.provider === "meta") {
+    const token = cred.payload.access_token || "";
+    if (!token) return { status: 401, data: { ok: false, error: "Meta access token missing in vault." } };
+    const sep = qs ? "&" : "?";
+    targetUrl = `${GRAPH_FB2}/${cleanSub}${qs}${sep}access_token=${encodeURIComponent(token)}`;
+  } else if (opts.provider === "google_workspace") {
+    const token = cred.payload.access_token || "";
+    if (!token) {
+      const diag = await runAiScopeDoctor("google_workspace", 401, "Google Workspace access/refresh token not authorized yet.");
+      return { status: 401, data: { ok: false, error: "Google Workspace OAuth not connected yet.", diagnosis: diag } };
+    }
+    targetUrl = `https://www.googleapis.com/${cleanSub}${qs}`;
+    headers.Authorization = `Bearer ${token}`;
+  } else if (opts.provider === "youtube") {
+    const token = cred.payload.access_token || "";
+    if (!token) {
+      const diag = await runAiScopeDoctor("youtube", 401, "YouTube OAuth token not authorized yet.");
+      return { status: 401, data: { ok: false, error: "YouTube OAuth not connected yet.", diagnosis: diag } };
+    }
+    targetUrl = `https://www.googleapis.com/youtube/v3/${cleanSub}${qs}`;
+    headers.Authorization = `Bearer ${token}`;
+  } else if (opts.provider === "gemini") {
+    const apiKey = cred.payload.api_key || "";
+    if (!apiKey) return { status: 401, data: { ok: false, error: "Gemini API key missing in vault." } };
+    const sep = qs ? "&" : "?";
+    targetUrl = `https://generativelanguage.googleapis.com/v1beta/${cleanSub}${qs}${sep}key=${encodeURIComponent(apiKey)}`;
+  } else {
+    return { status: 400, data: { ok: false, error: `Proxy not configured for provider "${opts.provider}"` } };
+  }
+  const init = { method: opts.method.toUpperCase(), headers, signal: AbortSignal.timeout(2e4) };
+  if (init.method !== "GET" && init.method !== "HEAD" && opts.body !== void 0) {
+    headers["Content-Type"] = "application/json";
+    init.body = typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body);
+  }
+  const res = await fetch(targetUrl, init);
+  const data = await res.json().catch(async () => ({ raw: await res.text().catch(() => "") }));
+  const metaErrCode = Number(data?.error?.code || 0);
+  const isAuthOrScopeError = res.status === 401 || res.status === 403 || metaErrCode === 190 || metaErrCode === 10 || metaErrCode === 200;
+  if (isAuthOrScopeError) {
+    const errMsg = data?.error?.message || `HTTP ${res.status}`;
+    const diagnosis = await runAiScopeDoctor(opts.provider, res.status, errMsg);
+    await logVaultAudit({
+      clientId: opts.clientId,
+      clientName: opts.clientName,
+      provider: opts.provider,
+      action: `proxy_${opts.method.toLowerCase()}_error`,
+      statusCode: res.status,
+      detail: `${cleanSub} -> ${errMsg}`
+    });
+    return { status: res.status, data: { ...data, ai_scope_doctor: diagnosis } };
+  }
+  await logVaultAudit({
+    clientId: opts.clientId,
+    clientName: opts.clientName,
+    provider: opts.provider,
+    action: `proxy_${opts.method.toLowerCase()}`,
+    statusCode: res.status,
+    detail: cleanSub
+  });
+  return { status: res.status, data };
+}
+
+// server/src/routes/tokenVault.ts
+var tokenVaultPublicRouter = Router11();
+var tokenVaultAdminRouter = Router11();
+function extractUniversalToken(req) {
+  const h = String(req.headers["x-iwg-universal-token"] || req.headers.authorization || "").trim();
+  if (h.toLowerCase().startsWith("bearer ")) return h.slice(7).trim();
+  return h;
+}
+tokenVaultPublicRouter.get("/oauth/:provider/start", (req, res) => {
+  const provider = String(req.params.provider || "").trim();
+  const built = buildOAuthStartUrl(provider);
+  if (!built.ok || !built.url) {
+    return res.status(400).json({ ok: false, error: built.error || "Unable to start OAuth flow" });
+  }
+  return res.redirect(built.url);
+});
+tokenVaultPublicRouter.get("/oauth/:provider/callback", async (req, res) => {
+  const provider = String(req.params.provider || "").trim();
+  const code = String(req.query.code || "").trim();
+  const errDesc = String(req.query.error_description || req.query.error || "").trim();
+  if (errDesc) {
+    return res.status(400).send(`<h2>OAuth Cancelled (${provider})</h2><p>${errDesc}</p><a href="/vault">Return to IWG Token Manager</a>`);
+  }
+  const result = await handleOAuthCallback(provider, code);
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  return res.status(result.ok ? 200 : 400).send(
+    `<!DOCTYPE html><html><body style="font-family:sans-serif;background:#051039;color:#fff;padding:40px;text-align:center">
+      <h2>${result.ok ? "\u2705 Connected!" : "\u26A0\uFE0F Connection Issue"} (${provider})</h2>
+      <p>${result.message}</p>
+      <p><a href="/vault" style="color:#ffd88a;font-weight:700">Return to IWG Universal Token Manager \u2192</a></p>
+    </body></html>`
+  );
+});
+tokenVaultPublicRouter.all("/proxy/:provider/*", async (req, res) => {
+  const provider = String(req.params.provider || "").trim();
+  const rawToken = extractUniversalToken(req);
+  const auth2 = await verifyUniversalToken(rawToken, provider);
+  if (!auth2.ok || !auth2.client) {
+    return res.status(401).json({ ok: false, error: auth2.error || "Unauthorized universal token" });
+  }
+  const fullPath = String(req.params[0] || "");
+  const qIndex = req.originalUrl.indexOf("?");
+  const queryString = qIndex >= 0 ? req.originalUrl.slice(qIndex + 1) : "";
+  try {
+    const proxied = await proxyProviderRequest({
+      provider,
+      subPath: fullPath,
+      method: req.method,
+      queryString,
+      body: req.body,
+      clientId: auth2.client.id,
+      clientName: auth2.client.client_name
+    });
+    return res.status(proxied.status).json(proxied.data);
+  } catch (err) {
+    return res.status(502).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+tokenVaultPublicRouter.get("/credentials/:provider", async (req, res) => {
+  const provider = String(req.params.provider || "").trim();
+  const rawToken = extractUniversalToken(req);
+  const auth2 = await verifyUniversalToken(rawToken, provider);
+  if (!auth2.ok || !auth2.client) {
+    return res.status(401).json({ ok: false, error: auth2.error || "Unauthorized universal token" });
+  }
+  const cred = await getProviderCredential(provider);
+  if (!cred) {
+    return res.status(404).json({ ok: false, error: `Provider "${provider}" not found in vault` });
+  }
+  await logVaultAudit({
+    clientId: auth2.client.id,
+    clientName: auth2.client.client_name,
+    provider,
+    action: "fetch_credential",
+    statusCode: 200,
+    detail: `Fetched by ${auth2.client.client_name}`
+  });
+  return res.json({
+    ok: true,
+    provider: cred.provider,
+    auth_type: cred.auth_type,
+    scopes: cred.scopes,
+    expires_at: cred.expires_at,
+    health_status: cred.health_status,
+    credentials: cred.payload
+  });
+});
+tokenVaultAdminRouter.get("/overview", async (_req, res) => {
+  try {
+    const providers = await listProviderCredentialsMetadata();
+    const clients2 = await listUniversalClients();
+    const audits = await q("SELECT * FROM universal_token_audit_log ORDER BY created_at DESC LIMIT 30").catch(() => ({
+      rows: []
+    }));
+    return res.json({
+      ok: true,
+      providers,
+      clients: clients2,
+      audits: audits.rows,
+      oauthCallbacks: OAUTH_CALLBACK_DOCS
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+tokenVaultAdminRouter.post("/mint", async (req, res) => {
+  try {
+    const clientName = String(req.body?.clientName || "").trim();
+    const allowedProviders = Array.isArray(req.body?.allowedProviders) ? req.body.allowedProviders.map(String) : ["*"];
+    const role = String(req.body?.role || "service");
+    if (!clientName) return res.status(400).json({ ok: false, error: "clientName is required" });
+    const minted = await mintUniversalClientToken({
+      clientName,
+      allowedProviders,
+      role,
+      rotateIfExists: Boolean(req.body?.rotateIfExists ?? true)
+    });
+    return res.json({ ok: true, ...minted });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+tokenVaultAdminRouter.post("/custom-key", async (req, res) => {
+  try {
+    const provider = String(req.body?.provider || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+    const displayName = String(req.body?.displayName || provider.toUpperCase()).trim();
+    const apiKey = String(req.body?.apiKey || "").trim();
+    if (!provider || !apiKey) return res.status(400).json({ ok: false, error: "provider and apiKey are required" });
+    await storeProviderCredential({
+      provider,
+      displayName,
+      authType: "api_key",
+      payload: { api_key: apiKey, extra: req.body?.extra || {} },
+      scopes: Array.isArray(req.body?.scopes) ? req.body.scopes : ["api_key"],
+      healthStatus: "healthy",
+      hotSyncEnv: true
+    });
+    await logVaultAudit({ provider, action: "store_custom_api_key", detail: `Stored encrypted key for ${displayName}` });
+    return res.json({ ok: true, provider, displayName });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+tokenVaultAdminRouter.post("/refresh-now", async (_req, res) => {
+  try {
+    const seeded = await seedVaultFromEnv();
+    const health = await runVaultHealthAndRefreshCycle();
+    return res.json({ ok: true, seededProviders: seeded.seededProviders, health });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+
 // server/src/services/sarahMorningShiftEngine.ts
 init_db();
-import fs9 from "node:fs";
-import crypto9 from "node:crypto";
+import fs10 from "node:fs";
+import crypto11 from "node:crypto";
 
 // src/audio/sarahRealtimeSupervisor.ts
 var FORBIDDEN_POST_ENROLLMENT_REGEX = /\bAEP\b|Annual Enrollment Period|December 7\s+deadline|Open Enrollment\s+rush/i;
@@ -21788,8 +22721,8 @@ function parseHhMmToMinutes(hhmm) {
 }
 function readMorningBriefFile() {
   try {
-    if (fs9.existsSync(MORNING_BRIEF_JSON_PATH)) {
-      return JSON.parse(fs9.readFileSync(MORNING_BRIEF_JSON_PATH, "utf8"));
+    if (fs10.existsSync(MORNING_BRIEF_JSON_PATH)) {
+      return JSON.parse(fs10.readFileSync(MORNING_BRIEF_JSON_PATH, "utf8"));
     }
   } catch {
   }
@@ -21935,7 +22868,7 @@ async function triggerMorningReportToWorkCall(attemptNumber = 1) {
   ).catch(() => {
   });
   await insert("sarah_call_audits", {
-    id: `brief-${crypto9.randomBytes(4).toString("hex")}`,
+    id: `brief-${crypto11.randomBytes(4).toString("hex")}`,
     lead_id: null,
     direction: "outbound_briefing",
     phone: ownerPhone,
@@ -22001,7 +22934,7 @@ async function morningShiftTick() {
     `[Sarah 9:30 AM Outbound Dialer] Queued Post-Enrollment Complimentary Review call -> ${firstName} (${prospect.phone}) [focus=${directive.focus_filter || "all"}]`
   );
   await insert("sarah_call_audits", {
-    id: `out-${crypto9.randomBytes(4).toString("hex")}`,
+    id: `out-${crypto11.randomBytes(4).toString("hex")}`,
     lead_id: prospect.id,
     direction: "outbound",
     phone: prospect.phone,
@@ -22029,7 +22962,7 @@ function startSarahMorningShiftScheduler() {
 // server/src/index.ts
 init_realtime();
 init_sarahVoiceService();
-var GV_LOGIN_TOKEN_FILE = path15.join(repoRoot, "server", "data", "gv-login-token.txt");
+var GV_LOGIN_TOKEN_FILE = path16.join(repoRoot, "server", "data", "gv-login-token.txt");
 function getGvVncPort() {
   const n = Number(process.env.GV_VNC_PORT || 6080);
   return Number.isFinite(n) && n > 0 ? n : 6080;
@@ -22259,9 +23192,9 @@ function createApp() {
   const buildLiveWatchdogPayload = async () => {
     const gv = await getGvWatchdogStatus();
     const tmpDir = process.platform === "win32" ? os.tmpdir() : "/tmp";
-    const callStatePath = path15.join(tmpDir, "sarah-call-state.json");
-    const missedPngPath = path15.join(tmpDir, "missed-call-debug.png");
-    const liveStatusPngPath = path15.join(tmpDir, "gv-live-status.png");
+    const callStatePath = path16.join(tmpDir, "sarah-call-state.json");
+    const missedPngPath = path16.join(tmpDir, "missed-call-debug.png");
+    const liveStatusPngPath = path16.join(tmpDir, "gv-live-status.png");
     let liveCallState = { status: "IDLE" };
     if (existsSync7(callStatePath)) {
       try {
@@ -22276,7 +23209,7 @@ function createApp() {
       missedCallDebugScreenshot: existsSync7(missedPngPath) ? missedPngPath : null,
       liveStatusScreenshot: existsSync7(liveStatusPngPath) ? liveStatusPngPath : null
     };
-    const reportPath = path15.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
+    const reportPath = path16.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
     if (existsSync7(reportPath)) {
       try {
         const parsed = JSON.parse(readFileSync7(reportPath, "utf8"));
@@ -22414,17 +23347,18 @@ function createApp() {
   app.use("/api/public", publicSocialRouter);
   app.use("/webhooks", metaSocialWebhook);
   app.use("/api/webhooks", metaSocialWebhook);
+  app.use("/api/vault", tokenVaultPublicRouter);
   app.use("/go", publicTrackingRouter);
   app.use("/api/go", publicTrackingRouter);
-  const rootPublicMediaDir = path15.join(repoRoot, "public", "media");
+  const rootPublicMediaDir = path16.join(repoRoot, "public", "media");
   if (existsSync7(rootPublicMediaDir)) {
     app.use("/media", express.static(rootPublicMediaDir, { maxAge: "7d" }));
   }
-  const mediaDir = path15.join(repoRoot, "server", "public", "media");
+  const mediaDir = path16.join(repoRoot, "server", "public", "media");
   if (existsSync7(mediaDir)) {
     app.use("/media", express.static(mediaDir, { maxAge: "7d" }));
   }
-  const widgetDir = path15.join(repoRoot, "server", "public");
+  const widgetDir = path16.join(repoRoot, "server", "public");
   if (existsSync7(widgetDir)) {
     app.use("/widget", express.static(widgetDir, { maxAge: "1h" }));
   }
@@ -22440,13 +23374,14 @@ function createApp() {
   app.use("/api/social", socialRouter);
   app.use("/api/media-machine", mediaMachineRouter);
   app.use("/api/media", mediaMachineRouter);
+  app.use("/api/vault", tokenVaultAdminRouter);
   app.use("/api", api);
-  const dist = path15.join(repoRoot, "client", "dist");
-  const clientPublic = path15.join(repoRoot, "client", "public");
+  const dist = path16.join(repoRoot, "client", "dist");
+  const clientPublic = path16.join(repoRoot, "client", "public");
   app.use(
     express.static(dist, {
       setHeaders(res, filePath) {
-        if (filePath.includes(`${path15.sep}assets${path15.sep}`)) {
+        if (filePath.includes(`${path16.sep}assets${path16.sep}`)) {
           res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
         } else if (filePath.endsWith("index.html")) {
           res.setHeader("Cache-Control", "no-cache");
@@ -22464,7 +23399,7 @@ function createApp() {
   }
   app.use((req, res, next) => {
     if (req.path.startsWith("/api")) return next();
-    const indexHtml = path15.join(dist, "index.html");
+    const indexHtml = path16.join(dist, "index.html");
     if (!existsSync7(indexHtml)) return next();
     res.setHeader("Cache-Control", "no-cache");
     res.sendFile("index.html", { root: dist });
@@ -22556,9 +23491,9 @@ function attachSarahWebSocket(server) {
   });
   return wss;
 }
-var entryFile = path15.resolve(fileURLToPath10(import.meta.url)).toLowerCase();
-var argvFile = process.argv[1] ? path15.resolve(process.argv[1]).toLowerCase() : "";
-var pm2ExecFile = process.env.pm_exec_path ? path15.resolve(process.env.pm_exec_path).toLowerCase() : "";
+var entryFile = path16.resolve(fileURLToPath11(import.meta.url)).toLowerCase();
+var argvFile = process.argv[1] ? path16.resolve(process.argv[1]).toLowerCase() : "";
+var pm2ExecFile = process.env.pm_exec_path ? path16.resolve(process.env.pm_exec_path).toLowerCase() : "";
 var isMain2 = process.env.NODE_ENV !== "test" && (entryFile === argvFile || entryFile === pm2ExecFile || argvFile.includes("processcontainer"));
 if (isMain2) {
   const app = createApp();
@@ -22601,6 +23536,11 @@ if (isMain2) {
       startEricaHourlyScheduler2();
     }).catch((err) => console.error("Erica Agent Manager scheduler error:", err?.message));
     startSarahMorningShiftScheduler();
+    setTimeout(() => {
+      void seedVaultFromEnv().then((r) => console.log(`[Universal Token Vault] Auto-seeded providers: [${r.seededProviders.join(", ")}]`)).catch(() => {
+      });
+      startVaultAutoRefresher();
+    }, 3e3);
   });
   const gracefulShutdown = (sig) => {
     console.log(`[IWG Google Cloud API] ${sig} received \u2014 closing HTTP server and DB cleanly...`);

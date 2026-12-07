@@ -552,4 +552,50 @@ CREATE TABLE IF NOT EXISTS sarah_call_audits (
 
 CREATE INDEX IF NOT EXISTS idx_overlord_reports_date ON overlord_morning_reports(report_date DESC);
 CREATE INDEX IF NOT EXISTS idx_sarah_audits_created ON sarah_call_audits(created_at DESC);
+
+-- ============================================================================
+-- UNIVERSAL API TOKEN VAULT, OAUTH BROKER & AI CREDENTIAL AGENT
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS universal_api_clients (
+  id TEXT PRIMARY KEY,
+  client_name TEXT NOT NULL UNIQUE,
+  token_prefix TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  allowed_providers JSONB NOT NULL DEFAULT '["*"]'::jsonb,
+  role TEXT NOT NULL DEFAULT 'service',
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  last_used_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS provider_credential_vault (
+  provider TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL,
+  auth_type TEXT NOT NULL DEFAULT 'api_key',
+  encrypted_payload TEXT NOT NULL,
+  iv_hex TEXT NOT NULL,
+  auth_tag_hex TEXT NOT NULL,
+  scopes JSONB NOT NULL DEFAULT '[]'::jsonb,
+  expires_at TIMESTAMPTZ,
+  health_status TEXT NOT NULL DEFAULT 'healthy',
+  last_verified_at TIMESTAMPTZ,
+  last_error TEXT,
+  ai_diagnosis TEXT,
+  reauth_url TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS universal_token_audit_log (
+  id TEXT PRIMARY KEY,
+  client_id TEXT,
+  client_name TEXT,
+  provider TEXT NOT NULL,
+  action TEXT NOT NULL,
+  status_code INTEGER NOT NULL DEFAULT 200,
+  detail TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_vault_audit_created ON universal_token_audit_log(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_vault_clients_hash ON universal_api_clients(token_hash);
 CREATE INDEX IF NOT EXISTS idx_social_playbook_active ON social_winning_playbook(dimension, active, win_rate_lift DESC);
