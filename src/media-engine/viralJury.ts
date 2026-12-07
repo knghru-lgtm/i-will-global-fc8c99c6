@@ -55,15 +55,21 @@ const BANNED_CLICHES = [
   'discover the ultimate',
   'we are proud to announce',
   'your trusted partner for all your',
+  'annual enrollment period',
+  'december 7 deadline',
+  'open enrollment rush',
 ];
+
+const FORBIDDEN_POST_AEP_REGEX = /\bAEP\b|Annual Enrollment Period|December 7\s+deadline|Open Enrollment\s+rush/i;
 
 function getGeminiKey(): string {
   return String(process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
 }
 
 function deterministicEvaluate(draft: JuryDraft, iteration: number): JuryRoundResult {
-  const lower = `${draft.headline} ${draft.caption}`.toLowerCase();
+  const lower = `${draft.headline} ${draft.caption} ${draft.voiceoverScript}`.toLowerCase();
   const hasCliche = BANNED_CLICHES.some((c) => lower.includes(c));
+  const hasForbiddenWindow = FORBIDDEN_POST_AEP_REGEX.test(`${draft.headline} ${draft.caption} ${draft.voiceoverScript}`);
   const headlineWords = draft.headline.trim().split(/\s+/).length;
   const hasPhone = draft.caption.includes('480-331-9455') || draft.caption.includes(OFFICIAL_IWG_PHONE);
   const hasLink = draft.caption.includes(draft.trackingUrl) || draft.caption.includes('/go/');
@@ -72,12 +78,14 @@ function deterministicEvaluate(draft: JuryDraft, iteration: number): JuryRoundRe
   const hasTpmo = draft.pillar !== 'medicare' || draft.caption.includes('We do not offer every plan');
 
   // Round 1 intentionally scrutinizes tightly; subsequent rounds reflect rewrites
-  const scrollerScore = Math.min(99, (hasCliche ? 74 : 88) + (headlineWords <= 9 ? 5 : 0) + (iteration > 1 ? 4 : 0));
+  const scrollerScore = Math.min(99, (hasCliche || hasForbiddenWindow ? 68 : 88) + (headlineWords <= 9 ? 5 : 0) + (iteration > 1 ? 4 : 0));
   const artDirectorScore = Math.min(99, (headlineWords <= 10 ? 90 : 81) + (draft.subheadline.length <= 105 ? 4 : 0) + (iteration > 1 ? 3 : 0));
-  const brokerComplianceScore = Math.min(
-    99,
-    72 + (hasPhone ? 7 : 0) + (hasLink ? 6 : 0) + (hasKeyword ? 5 : 0) + (hasCarriers ? 5 : 0) + (hasTpmo ? 4 : 0)
-  );
+  const brokerComplianceScore = hasForbiddenWindow
+    ? 55
+    : Math.min(
+        99,
+        72 + (hasPhone ? 7 : 0) + (hasLink ? 6 : 0) + (hasKeyword ? 5 : 0) + (hasCarriers ? 5 : 0) + (hasTpmo ? 4 : 0)
+      );
   const minScore = Math.min(scrollerScore, artDirectorScore, brokerComplianceScore);
 
   return {

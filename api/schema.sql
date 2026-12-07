@@ -508,4 +508,48 @@ CREATE TABLE IF NOT EXISTS iwg_generated_media_assets (
 
 CREATE INDEX IF NOT EXISTS idx_iwg_media_date ON iwg_generated_media_assets(created_date DESC, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_iwg_media_ethnic ON iwg_generated_media_assets(ethnic_group, created_at DESC);
+
+-- ============================================================================
+-- MORNING OVERLORD AUDIT, 8:55 AM REPORT-TO-WORK & 9:30 AM OUTBOUND DIALER
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS overlord_morning_reports (
+  id TEXT PRIMARY KEY,
+  report_date TEXT NOT NULL,
+  overall_ok BOOLEAN NOT NULL DEFAULT TRUE,
+  overnight_inbound_calls INTEGER NOT NULL DEFAULT 0,
+  overnight_new_leads INTEGER NOT NULL DEFAULT 0,
+  eligible_outbound_queue INTEGER NOT NULL DEFAULT 0,
+  auto_heals_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  checks_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS sarah_shift_directives (
+  shift_date TEXT PRIMARY KEY,
+  shift_approved BOOLEAN NOT NULL DEFAULT TRUE,
+  paused BOOLEAN NOT NULL DEFAULT FALSE,
+  start_time_mst TEXT NOT NULL DEFAULT '09:30',
+  focus_filter TEXT,
+  king_notes TEXT,
+  briefing_call_status TEXT NOT NULL DEFAULT 'pending',
+  briefing_attempts INTEGER NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS sarah_call_audits (
+  id TEXT PRIMARY KEY,
+  lead_id TEXT,
+  direction TEXT NOT NULL DEFAULT 'outbound',
+  phone TEXT,
+  contact_name TEXT,
+  outcome TEXT NOT NULL DEFAULT 'completed',
+  appointment_booked BOOLEAN NOT NULL DEFAULT FALSE,
+  transcript TEXT,
+  summary TEXT,
+  supervisor_flags JSONB NOT NULL DEFAULT '[]'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_overlord_reports_date ON overlord_morning_reports(report_date DESC);
+CREATE INDEX IF NOT EXISTS idx_sarah_audits_created ON sarah_call_audits(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_social_playbook_active ON social_winning_playbook(dimension, active, win_rate_lift DESC);

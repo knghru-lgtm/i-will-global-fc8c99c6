@@ -20,6 +20,13 @@ import { ericaRouter } from './routes/ericaRouter.ts';
 import { socialRouter, publicSocialRouter } from './routes/social.ts';
 import { metaSocialWebhook } from './routes/webhooksMetaSocial.ts';
 import { mediaMachineRouter, publicTrackingRouter } from './routes/mediaMachine.ts';
+import {
+  startSarahMorningShiftScheduler,
+  getOrCreateShiftDirective,
+  setOutboundShiftDirective,
+  triggerMorningReportToWorkCall,
+  buildExecutiveMorningBriefingPrompt,
+} from './services/sarahMorningShiftEngine.ts';
 import { subscribe } from './realtime.ts';
 import {
   handleSarahVoiceSession,
@@ -430,6 +437,31 @@ export function createApp() {
   app.use('/api/public', publicAppointments);
   app.use('/api/google', googleCallback);
   app.use('/api/sarah', sarahPublic);
+  app.get('/api/sarah/morning-shift/status', async (_req, res) => {
+    try {
+      const directive = await getOrCreateShiftDirective();
+      const brief = await buildExecutiveMorningBriefingPrompt();
+      res.json({ ok: true, directive, brief });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || String(err) });
+    }
+  });
+  app.post('/api/sarah/morning-shift/directive', async (req, res) => {
+    try {
+      const updated = await setOutboundShiftDirective(req.body || {});
+      res.json({ ok: true, directive: updated });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || String(err) });
+    }
+  });
+  app.post('/api/sarah/morning-shift/trigger-brief', async (req, res) => {
+    try {
+      const result = await triggerMorningReportToWorkCall(Number(req.body?.attempt || 1));
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || String(err) });
+    }
+  });
   app.use('/api/voice', sarahPublic);
   app.use('/api/erica', ericaRouter);
   app.use('/api/public', publicSocialRouter);
@@ -646,6 +678,8 @@ if (isMain) {
         startEricaHourlyScheduler();
       })
       .catch((err) => console.error('Erica Agent Manager scheduler error:', err?.message));
+
+    startSarahMorningShiftScheduler();
   });
 
   const gracefulShutdown = (sig: string) => {

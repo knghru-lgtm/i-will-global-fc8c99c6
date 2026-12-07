@@ -612,10 +612,10 @@ Protect your retirement and income while you live.
       {
         timestamp: '0:03 - 0:12',
         scene_description:
-          'On-screen highlights showing Annual Enrollment (Oct 15 - Dec 7) and Open Enrollment (Jan 1 - Mar 31) plus Special Enrollment triggers.',
-        on_screen_text: 'Yes! Oct 15–Dec 7 & Jan 1–Mar 31',
+          'On-screen highlights showing Special Enrollment Periods, Medicare Supplement reviews, doctor-network verification, and benefit activation.',
+        on_screen_text: 'Yes! Complimentary Plan & Benefit Reviews',
         spoken_voiceover:
-          'The answer is YES. Between October 15 and December 7, and again between January 1 and March 31, you have legal windows to switch plans. Plus, moving or retiring can trigger an immediate Special Enrollment.',
+          'The answer is YES. Now that the busy enrollment rush is behind us, we conduct complimentary plan and benefit reviews year-round—checking Special Enrollment options, Medicare Supplement savings, prescription costs, and making sure every extra benefit you deserve is activated while keeping your preferred doctors.',
       },
       {
         timestamp: '0:12 - 0:20',
@@ -638,20 +638,18 @@ Protect your retirement and income while you live.
       image_or_carousel_prompt:
         'Clean, punchy vertical Q&A graphic card: Dark navy background, golden yellow question bubble "Can I switch Medicare plans?", crisp white typography, certified broker stamp at the bottom.',
       facebook_copy: {
-        story_copy: `Quick Q&A for your evening: "Can I switch my Medicare plan if I don't like it?" 🙋‍♂️
+        story_copy: `Quick Q&A for your evening: "Can I review or upgrade my Medicare coverage now that the busy enrollment rush is behind us?" 🙋‍♂️
 
 Short answer: YES. 
 
-You aren't locked in forever. Depending on the time of year and your personal circumstances:
-1. Annual Enrollment Period (Oct 15 – Dec 7): Change to any plan for the coming year.
-2. Medicare Advantage Open Enrollment (Jan 1 – Mar 31): Switch to another MA plan or return to Original Medicare.
-3. Special Enrollment Periods (SEP): Moving, losing employer coverage, or certain qualifying events allow you to switch anytime.
-
-Before you make any change, we verify that your doctors, preferred specialists, and prescription tier levels are all covered without nasty surprises.
+You aren't locked out of getting the benefits you deserve. Through our complimentary Plan & Benefit Reviews, we help you:
+1. Verify all your doctors, specialists, and hospitals remain in-network with zero surprises.
+2. Confirm every extra benefit and allowance you qualify for is actually activated and accessible.
+3. Compare across 104+ top-rated carriers for Special Enrollment opportunities, Medicare Supplement savings, prescription cost checks, or ancillary coverage upgrades—with zero pressure.
 
 And remember: We represent 104+ top carriers, so our loyalty is strictly to you.
 
-📞 Call (480) 331-9455 tonight. Sarah, our 24/7 virtual assistant, will book your consultation for normal business hours (Mon–Fri 8am–5pm MST).`,
+📞 Call (480) 331-9455 tonight. Sarah, our 24/7 virtual assistant, will book your complimentary plan review during business hours (Mon–Sat 9am–7pm MST).`,
         first_comment_link:
           'https://iwillglobal.com/medicare-faq?utm_source=facebook&utm_medium=faq&utm_campaign=switch_plan_faq',
         phone_cta: 'Call (480) 331-9455 to check your Medicare switching eligibility.',
@@ -690,9 +688,9 @@ Or call (480) 331-9455 right now to reserve a phone consultation with our indepe
         pinned_comment:
           'Questions about switching Medicare plans? Call (480) 331-9455 or visit https://iwillglobal.com.',
         tags: [
-          'switch medicare plans',
-          'medicare open enrollment',
-          'medicare advantage switch',
+          'medicare benefit review',
+          'medicare doctor network check',
+          'medicare supplement review',
           'i will global',
           'medicare questions answered',
         ],

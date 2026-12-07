@@ -309,6 +309,11 @@ export async function ensureBaselinePlaybook(): Promise<any[]> {
 
 export function enforceCmsCompliance(caption: string, pillar: RevenuePillar, trackingUrl: string, commentKeyword = 'CHECKLIST'): string {
   let clean = String(caption || '').trim();
+  // Hard Post-AEP Guardrail: strip any expired enrollment-period phrasing
+  clean = clean.replace(/\bAEP\b/gi, 'complimentary plan review');
+  clean = clean.replace(/Annual Enrollment Period/gi, 'complimentary plan and benefit review');
+  clean = clean.replace(/December 7\s+deadline/gi, 'year-round benefit review');
+  clean = clean.replace(/Open Enrollment\s+rush/gi, 'busy enrollment season');
   // Never claim "free" benefits without "$0 premium where available"
   clean = clean.replace(/\bfree\s+medicare\s+benefits?\b/gi, '$0 premium Medicare options where available');
   clean = clean.replace(/\bgovernment[- ]endorsed\b/gi, 'Medicare-approved private carrier');

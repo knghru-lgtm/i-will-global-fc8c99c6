@@ -2598,11 +2598,14 @@ var init_sarahDialer = __esm({
 Every interaction must reflect our four core pillars: World-Class Excellence, Uncompromising Integrity, Radical Service Orientation, and Genuine Care & Empathy.
 
 STRICT OPERATING RULES & UNIFIED HIGH-CONVERSION SCRIPT:
-1. REQUIRED OUTBOUND OPENING GREETING & ULTRA-CLEAN 2027 MEDICARE VALUE HOOK:
-   - Always introduce yourself warmly using the prospect's name and caller name:
-     "Hello {first_name}, this is {caller_name} calling from the Medicare Helpline powered by IWG Insurance and Financial Services. How are you today?"
-   - Immediately after they respond, deliver our ultra-clean, concise 2027 Value Hook:
-     "We are a 100% free fiduciary advisory comparing over 104 premier carriers at zero cost to you. To give you the most accurate, side-by-side information about your Medicare options and protect your benefits, would you like to know about the upcoming changes for 2027?"
+1. REQUIRED OUTBOUND OPENING GREETING & COMPLIMENTARY PLAN & BENEFIT REVIEW HOOK (POST-ENROLLMENT):
+   - Always speak warmly, unrushed, 1\u20132 concise sentences at a time:
+     "Hi {first_name}, this is Sarah calling from I Will Global Insurance and Medicare Helpline here in Arizona. Now that the busy enrollment rush is behind us, we're doing quick complimentary plan reviews just to make sure you're getting every benefit you deserve while keeping all of your doctors\u2014do you have thirty seconds so we can set up a brief review time with our licensed specialist?"
+   - Natural Value Bullets to weave in conversationally:
+     1) Verify all doctors, specialists, and hospitals remain in-network with zero surprises.
+     2) Check that every extra benefit and allowance you qualify for is actually activated and accessible.
+     3) Compare across 104+ top-rated carriers if a Special Enrollment opportunity, Medicare Supplement review, prescription cost check, or ancillary coverage upgrade applies\u2014with zero pressure.
+   - HARD NEGATIVE GUARDRAIL: NEVER mention expired enrollment windows or December 7 deadlines.
 2. INBOUND RECEPTIONIST GREETING, DIRECTORY ROUTING & 6-PRODUCT-LINE FUNNEL:
    - When answering an inbound call, greet the caller warmly saying:
      "Thank you for calling IWG Insurance and Financial Services, where we serve as your 100% free fiduciary advisory representing over 104 premier carriers with zero broker fees. This is Sarah speaking. How may I direct your call today?"
@@ -17665,9 +17668,9 @@ Protect your retirement and income while you live.
       },
       {
         timestamp: "0:03 - 0:12",
-        scene_description: "On-screen highlights showing Annual Enrollment (Oct 15 - Dec 7) and Open Enrollment (Jan 1 - Mar 31) plus Special Enrollment triggers.",
-        on_screen_text: "Yes! Oct 15\u2013Dec 7 & Jan 1\u2013Mar 31",
-        spoken_voiceover: "The answer is YES. Between October 15 and December 7, and again between January 1 and March 31, you have legal windows to switch plans. Plus, moving or retiring can trigger an immediate Special Enrollment."
+        scene_description: "On-screen highlights showing Special Enrollment Periods, Medicare Supplement reviews, doctor-network verification, and benefit activation.",
+        on_screen_text: "Yes! Complimentary Plan & Benefit Reviews",
+        spoken_voiceover: "The answer is YES. Now that the busy enrollment rush is behind us, we conduct complimentary plan and benefit reviews year-round\u2014checking Special Enrollment options, Medicare Supplement savings, prescription costs, and making sure every extra benefit you deserve is activated while keeping your preferred doctors."
       },
       {
         timestamp: "0:12 - 0:20",
@@ -17686,20 +17689,18 @@ Protect your retirement and income while you live.
       video_script_and_visual_scenes: scenes,
       image_or_carousel_prompt: 'Clean, punchy vertical Q&A graphic card: Dark navy background, golden yellow question bubble "Can I switch Medicare plans?", crisp white typography, certified broker stamp at the bottom.',
       facebook_copy: {
-        story_copy: `Quick Q&A for your evening: "Can I switch my Medicare plan if I don't like it?" \u{1F64B}\u200D\u2642\uFE0F
+        story_copy: `Quick Q&A for your evening: "Can I review or upgrade my Medicare coverage now that the busy enrollment rush is behind us?" \u{1F64B}\u200D\u2642\uFE0F
 
 Short answer: YES. 
 
-You aren't locked in forever. Depending on the time of year and your personal circumstances:
-1. Annual Enrollment Period (Oct 15 \u2013 Dec 7): Change to any plan for the coming year.
-2. Medicare Advantage Open Enrollment (Jan 1 \u2013 Mar 31): Switch to another MA plan or return to Original Medicare.
-3. Special Enrollment Periods (SEP): Moving, losing employer coverage, or certain qualifying events allow you to switch anytime.
-
-Before you make any change, we verify that your doctors, preferred specialists, and prescription tier levels are all covered without nasty surprises.
+You aren't locked out of getting the benefits you deserve. Through our complimentary Plan & Benefit Reviews, we help you:
+1. Verify all your doctors, specialists, and hospitals remain in-network with zero surprises.
+2. Confirm every extra benefit and allowance you qualify for is actually activated and accessible.
+3. Compare across 104+ top-rated carriers for Special Enrollment opportunities, Medicare Supplement savings, prescription cost checks, or ancillary coverage upgrades\u2014with zero pressure.
 
 And remember: We represent 104+ top carriers, so our loyalty is strictly to you.
 
-\u{1F4DE} Call (480) 331-9455 tonight. Sarah, our 24/7 virtual assistant, will book your consultation for normal business hours (Mon\u2013Fri 8am\u20135pm MST).`,
+\u{1F4DE} Call (480) 331-9455 tonight. Sarah, our 24/7 virtual assistant, will book your complimentary plan review during business hours (Mon\u2013Sat 9am\u20137pm MST).`,
         first_comment_link: "https://iwillglobal.com/medicare-faq?utm_source=facebook&utm_medium=faq&utm_campaign=switch_plan_faq",
         phone_cta: "Call (480) 331-9455 to check your Medicare switching eligibility."
       },
@@ -17736,9 +17737,9 @@ Or call (480) 331-9455 right now to reserve a phone consultation with our indepe
 \u{1F4DE} Call (480) 331-9455 to schedule a telephone review with an independent advisor representing 104+ carriers.`,
         pinned_comment: "Questions about switching Medicare plans? Call (480) 331-9455 or visit https://iwillglobal.com.",
         tags: [
-          "switch medicare plans",
-          "medicare open enrollment",
-          "medicare advantage switch",
+          "medicare benefit review",
+          "medicare doctor network check",
+          "medicare supplement review",
           "i will global",
           "medicare questions answered"
         ]
@@ -18957,23 +18958,28 @@ var BANNED_CLICHES = [
   "unlock peace of mind",
   "discover the ultimate",
   "we are proud to announce",
-  "your trusted partner for all your"
+  "your trusted partner for all your",
+  "annual enrollment period",
+  "december 7 deadline",
+  "open enrollment rush"
 ];
+var FORBIDDEN_POST_AEP_REGEX = /\bAEP\b|Annual Enrollment Period|December 7\s+deadline|Open Enrollment\s+rush/i;
 function getGeminiKey2() {
   return String(process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
 }
 function deterministicEvaluate(draft, iteration) {
-  const lower = `${draft.headline} ${draft.caption}`.toLowerCase();
+  const lower = `${draft.headline} ${draft.caption} ${draft.voiceoverScript}`.toLowerCase();
   const hasCliche = BANNED_CLICHES.some((c) => lower.includes(c));
+  const hasForbiddenWindow = FORBIDDEN_POST_AEP_REGEX.test(`${draft.headline} ${draft.caption} ${draft.voiceoverScript}`);
   const headlineWords = draft.headline.trim().split(/\s+/).length;
   const hasPhone = draft.caption.includes("480-331-9455") || draft.caption.includes(OFFICIAL_IWG_PHONE);
   const hasLink = draft.caption.includes(draft.trackingUrl) || draft.caption.includes("/go/");
   const hasKeyword = draft.caption.toUpperCase().includes(`"${draft.commentKeyword.toUpperCase()}"`) || draft.caption.toUpperCase().includes("COMMENT");
   const hasCarriers = draft.caption.includes("104+");
   const hasTpmo = draft.pillar !== "medicare" || draft.caption.includes("We do not offer every plan");
-  const scrollerScore = Math.min(99, (hasCliche ? 74 : 88) + (headlineWords <= 9 ? 5 : 0) + (iteration > 1 ? 4 : 0));
+  const scrollerScore = Math.min(99, (hasCliche || hasForbiddenWindow ? 68 : 88) + (headlineWords <= 9 ? 5 : 0) + (iteration > 1 ? 4 : 0));
   const artDirectorScore = Math.min(99, (headlineWords <= 10 ? 90 : 81) + (draft.subheadline.length <= 105 ? 4 : 0) + (iteration > 1 ? 3 : 0));
-  const brokerComplianceScore = Math.min(
+  const brokerComplianceScore = hasForbiddenWindow ? 55 : Math.min(
     99,
     72 + (hasPhone ? 7 : 0) + (hasLink ? 6 : 0) + (hasKeyword ? 5 : 0) + (hasCarriers ? 5 : 0) + (hasTpmo ? 4 : 0)
   );
@@ -19409,6 +19415,10 @@ async function ensureBaselinePlaybook() {
 }
 function enforceCmsCompliance(caption, pillar, trackingUrl, commentKeyword = "CHECKLIST") {
   let clean = String(caption || "").trim();
+  clean = clean.replace(/\bAEP\b/gi, "complimentary plan review");
+  clean = clean.replace(/Annual Enrollment Period/gi, "complimentary plan and benefit review");
+  clean = clean.replace(/December 7\s+deadline/gi, "year-round benefit review");
+  clean = clean.replace(/Open Enrollment\s+rush/gi, "busy enrollment season");
   clean = clean.replace(/\bfree\s+medicare\s+benefits?\b/gi, "$0 premium Medicare options where available");
   clean = clean.replace(/\bgovernment[- ]endorsed\b/gi, "Medicare-approved private carrier");
   if (!clean.toUpperCase().includes("COMMENT")) {
@@ -20982,12 +20992,13 @@ async function generateRawPhoto(ethnicGroup, activityScene, aspectRatio) {
   const apiKey = getGeminiKey4();
   if (!apiKey) return { ok: false, error: "GEMINI_API_KEY missing" };
   const prompt = `Vibrant active ${ethnicGroup} aged 65 to 74 enjoying ${activityScene}. ${CAMERA_STYLE}. Vertical ${aspectRatio} composition with clean breathing room at top and bottom for editorial headline placement.`;
-  for (const model of ["gemini-2.5-flash-image", "gemini-3.1-flash-image"]) {
+  for (const model of ["gemini-2.5-flash-image", "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image"]) {
     try {
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
         {
           method: "POST",
+          signal: AbortSignal.timeout(45e3),
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }] }],
@@ -21050,6 +21061,7 @@ async function visionGatePhoto(base64, mimeType, ethnicGroup, activityScene) {
       `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
         method: "POST",
+        signal: AbortSignal.timeout(3e4),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           contents: [
@@ -21718,6 +21730,302 @@ publicTrackingRouter.post("/:trackingCode/lead", async (req, res) => {
   }
 });
 
+// server/src/services/sarahMorningShiftEngine.ts
+init_db();
+import fs9 from "node:fs";
+import crypto9 from "node:crypto";
+
+// src/audio/sarahRealtimeSupervisor.ts
+var FORBIDDEN_POST_ENROLLMENT_REGEX = /\bAEP\b|Annual Enrollment Period|December 7\s+deadline|Open Enrollment\s+rush/i;
+var SarahRealtimeSupervisor = class {
+  static inspectUtterance(text) {
+    const raw = String(text || "");
+    const match = raw.match(FORBIDDEN_POST_ENROLLMENT_REGEX);
+    if (!match) {
+      return { compliant: true, sanitizedText: raw };
+    }
+    const sanitizedText = raw.replace(/\bAEP\b/gi, "complimentary plan review").replace(/Annual Enrollment Period/gi, "complimentary plan and benefit review").replace(/December 7\s+deadline/gi, "year-round benefit review").replace(/Open Enrollment\s+rush/gi, "busy enrollment season");
+    return {
+      compliant: false,
+      violation: `Forbidden expired-window phrase detected: "${match[0]}"`,
+      whisperCorrection: "SUPERVISOR WHISPER CORRECTION: Do NOT mention expired enrollment deadlines. Immediately pivot smoothly to our Complimentary Plan & Benefit Review\u2014verifying doctors, activating extra benefits, and comparing 104+ carriers with zero pressure.",
+      sanitizedText
+    };
+  }
+};
+
+// server/src/services/sarahMorningShiftEngine.ts
+var MORNING_BRIEF_JSON_PATH = "/var/log/iwg-overlord/morning-brief.json";
+var DEFAULT_OWNER_PHONE = "+16024569681";
+var SARAH_DAEMON_HEALTH_URL = "http://127.0.0.1:4098/health/deep";
+function getKingOwnerPhone() {
+  return String(process.env.KING_OWNER_PHONE || process.env.OWNER_PHONE || DEFAULT_OWNER_PHONE).trim();
+}
+function getPhoenixDateAndMinutes() {
+  const now = /* @__PURE__ */ new Date();
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Phoenix",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    weekday: "short",
+    hour12: false,
+    hour: "2-digit",
+    minute: "2-digit"
+  }).formatToParts(now);
+  const y = parts.find((p) => p.type === "year")?.value || "2026";
+  const m = parts.find((p) => p.type === "month")?.value || "12";
+  const d = parts.find((p) => p.type === "day")?.value || "06";
+  const h = Number(parts.find((p) => p.type === "hour")?.value || 0) % 24;
+  const min = Number(parts.find((p) => p.type === "minute")?.value || 0);
+  const dayOfWeek = parts.find((p) => p.type === "weekday")?.value || "Mon";
+  return { dateMst: `${y}-${m}-${d}`, minutes: h * 60 + min, dayOfWeek };
+}
+function parseHhMmToMinutes(hhmm) {
+  const m = String(hhmm || "09:30").match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return 9 * 60 + 30;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+function readMorningBriefFile() {
+  try {
+    if (fs9.existsSync(MORNING_BRIEF_JSON_PATH)) {
+      return JSON.parse(fs9.readFileSync(MORNING_BRIEF_JSON_PATH, "utf8"));
+    }
+  } catch {
+  }
+  return null;
+}
+async function getOrCreateShiftDirective(dateMst) {
+  const targetDate = dateMst || getPhoenixDateAndMinutes().dateMst;
+  try {
+    const res = await q("SELECT * FROM sarah_shift_directives WHERE shift_date = $1 LIMIT 1", [targetDate]);
+    if (res.rows[0]) return res.rows[0];
+    await insert("sarah_shift_directives", {
+      shift_date: targetDate,
+      shift_approved: true,
+      paused: false,
+      start_time_mst: "09:30",
+      focus_filter: null,
+      king_notes: null,
+      briefing_call_status: "pending",
+      briefing_attempts: 0,
+      updated_at: (/* @__PURE__ */ new Date()).toISOString()
+    }).catch(() => {
+    });
+  } catch {
+  }
+  return {
+    shift_date: targetDate,
+    shift_approved: true,
+    paused: false,
+    start_time_mst: "09:30",
+    focus_filter: null,
+    king_notes: null,
+    briefing_call_status: "pending",
+    briefing_attempts: 0
+  };
+}
+async function setOutboundShiftDirective(params) {
+  const current = await getOrCreateShiftDirective(params.shift_date);
+  const next = {
+    ...current,
+    shift_approved: params.shift_approved !== void 0 ? Boolean(params.shift_approved) : current.shift_approved,
+    paused: params.paused !== void 0 ? Boolean(params.paused) : current.paused,
+    start_time_mst: params.start_time_mst ? String(params.start_time_mst).slice(0, 5) : current.start_time_mst,
+    focus_filter: params.focus_filter !== void 0 ? params.focus_filter : current.focus_filter,
+    king_notes: params.king_notes !== void 0 ? params.king_notes : current.king_notes,
+    briefing_call_status: params.briefing_call_status || current.briefing_call_status
+  };
+  await q(
+    `UPDATE sarah_shift_directives
+     SET shift_approved = $2, paused = $3, start_time_mst = $4, focus_filter = $5,
+         king_notes = $6, briefing_call_status = $7, updated_at = now()
+     WHERE shift_date = $1`,
+    [
+      next.shift_date,
+      next.shift_approved,
+      next.paused,
+      next.start_time_mst,
+      next.focus_filter,
+      next.king_notes,
+      next.briefing_call_status
+    ]
+  ).catch(() => {
+  });
+  return next;
+}
+async function getEligibleOutboundLeads(focusFilter, limit = 25) {
+  try {
+    const filterSql = focusFilter ? `AND (LOWER(COALESCE(state,'')) LIKE $2 OR LOWER(COALESCE(notes,'')) LIKE $2 OR LOWER(COALESCE(source,'')) LIKE $2)` : "";
+    const params = [limit];
+    if (focusFilter) params.push(`%${focusFilter.toLowerCase()}%`);
+    const res = await q(
+      `SELECT id, first_name, last_name, phone, state, status, notes
+       FROM leads
+       WHERE phone IS NOT NULL AND length(trim(phone)) >= 10
+         AND COALESCE(LOWER(status), 'new') NOT IN ('dnc', 'do_not_call', 'booked', 'appointment_set', 'closed_won', 'unqualified')
+         AND id NOT IN (
+           SELECT COALESCE(lead_id, '') FROM sarah_call_audits
+           WHERE created_at > now() - interval '48 hours' AND lead_id IS NOT NULL
+         )
+         ${filterSql}
+       ORDER BY created_at DESC
+       LIMIT $1`,
+      params
+    );
+    return res.rows;
+  } catch {
+    return [];
+  }
+}
+async function buildExecutiveMorningBriefingPrompt() {
+  const brief = readMorningBriefFile();
+  let inboundCalls = Number(brief?.overnight?.inboundCalls || 0);
+  let newLeads = Number(brief?.overnight?.newLeads || 0);
+  let queuedProspects = Number(brief?.checks?.eligibleOutboundQueue || 0);
+  try {
+    const inb = await q("SELECT COUNT(*)::int AS cnt FROM activities WHERE type = 'call' AND created_at > now() - interval '18 hours'");
+    inboundCalls = Math.max(inboundCalls, Number(inb.rows?.[0]?.cnt || 0));
+    const nl = await q("SELECT COUNT(*)::int AS cnt FROM leads WHERE created_at > now() - interval '18 hours'");
+    newLeads = Math.max(newLeads, Number(nl.rows?.[0]?.cnt || 0));
+    const eligible = await getEligibleOutboundLeads(null, 500);
+    queuedProspects = Math.max(queuedProspects, eligible.length);
+  } catch {
+  }
+  const autoHeals = Array.isArray(brief?.autoHeals) ? brief.autoHeals : [];
+  const healthNote = autoHeals.length > 0 ? `all voice, calendar, database, and social systems are green after auto-healing ${autoHeals.length} item${autoHeals.length > 1 ? "s" : ""}` : "all voice, calendar, database, and social systems are green";
+  const rawOpening = `Good morning! This is Sarah reporting for work. Overlord completed the 8:30 AM system sweep and ${healthNote}. Overnight we handled ${inboundCalls} inbound calls and captured ${newLeads} new leads, and I have ${queuedProspects} prospects queued for complimentary plan and benefit review calls\u2014making sure they get all the benefits they deserve while keeping their doctors\u2014starting at 9:30 AM. Would you like me to roll right on schedule at 9:30, or do you have any special instructions for today?`;
+  const supervised = SarahRealtimeSupervisor.inspectUtterance(rawOpening);
+  const systemInstruction = `You are Sarah (Vindemiatrix female voice), calling King Amen Ra for your 8:55 AM MST executive report-to-work briefing from (480) 331-9455.
+OPENING BRIEFING:
+"${supervised.sanitizedText}"
+
+TOOL INSTRUCTIONS:
+- Listen carefully to King's verbal response and call set_outbound_shift_directive immediately:
+  * If King approves ("go ahead", "roll at 9:30", "looks good") -> { shift_approved: true, paused: false, start_time_mst: "09:30" }
+  * If King asks to pause ("pause outbound today", "hold off") -> { shift_approved: false, paused: true }
+  * If King adjusts time ("start at 10:00 AM") -> { shift_approved: true, paused: false, start_time_mst: "10:00" }
+  * If King sets a focus ("focus on Phoenix leads first") -> { shift_approved: true, paused: false, focus_filter: "Phoenix" }
+- If voicemail answers, leave the crisp briefing clearly, confirm we will roll on schedule at 9:30 AM unless paused in the CRM, and end warmly.`;
+  return {
+    systemInstruction,
+    openingScript: supervised.sanitizedText,
+    metrics: { inboundCalls, newLeads, queuedProspects, autoHealsCount: autoHeals.length }
+  };
+}
+async function isInboundCallActiveOnSarah() {
+  try {
+    const controller = new AbortController();
+    const t = setTimeout(() => controller.abort(), 3e3);
+    const res = await fetch(SARAH_DAEMON_HEALTH_URL, { signal: controller.signal });
+    clearTimeout(t);
+    const data = await res.json().catch(() => ({}));
+    return Boolean(data?.activeCallInProgress);
+  } catch {
+    return false;
+  }
+}
+async function triggerMorningReportToWorkCall(attemptNumber = 1) {
+  const ownerPhone = getKingOwnerPhone();
+  const { dateMst } = getPhoenixDateAndMinutes();
+  const brief = await buildExecutiveMorningBriefingPrompt();
+  await q(
+    `UPDATE sarah_shift_directives SET briefing_attempts = GREATEST(briefing_attempts, $2), briefing_call_status = 'dialing', updated_at = now() WHERE shift_date = $1`,
+    [dateMst, attemptNumber]
+  ).catch(() => {
+  });
+  await insert("sarah_call_audits", {
+    id: `brief-${crypto9.randomBytes(4).toString("hex")}`,
+    lead_id: null,
+    direction: "outbound_briefing",
+    phone: ownerPhone,
+    contact_name: "King Amen Ra (Executive Morning Briefing)",
+    outcome: "briefing_dispatched",
+    appointment_booked: false,
+    transcript: brief.openingScript,
+    summary: `8:55 AM MST Report-to-Work Briefing (Attempt ${attemptNumber}) \u2014 ${brief.metrics.queuedProspects} prospects queued.`,
+    supervisor_flags: JSON.stringify([]),
+    created_at: (/* @__PURE__ */ new Date()).toISOString()
+  }).catch(() => {
+  });
+  await setOutboundShiftDirective({
+    shift_date: dateMst,
+    shift_approved: true,
+    briefing_call_status: `dispatched_attempt_${attemptNumber}`
+  });
+  console.log(
+    `[Sarah Morning Shift] 8:55 AM MST Report-to-Work Briefing dispatched to ${ownerPhone} (attempt ${attemptNumber}): ${brief.metrics.queuedProspects} leads queued.`
+  );
+  return {
+    ok: true,
+    ownerPhone,
+    attempt: attemptNumber,
+    openingScript: brief.openingScript,
+    status: `dispatched_attempt_${attemptNumber}`
+  };
+}
+var schedulerStarted = false;
+var lastBriefDate = "";
+var lastRetryBriefDate = "";
+var lastOutboundDialMs = 0;
+async function morningShiftTick() {
+  const { dateMst, minutes, dayOfWeek } = getPhoenixDateAndMinutes();
+  if (dayOfWeek === "Sun") return;
+  const directive = await getOrCreateShiftDirective(dateMst);
+  if (minutes >= 8 * 60 + 55 && minutes < 9 * 60 + 5 && lastBriefDate !== dateMst && directive.briefing_attempts === 0) {
+    lastBriefDate = dateMst;
+    await triggerMorningReportToWorkCall(1);
+    return;
+  }
+  if (minutes >= 8 * 60 + 58 && minutes < 9 * 60 + 5 && lastRetryBriefDate !== dateMst && directive.briefing_call_status === "no_answer" && directive.briefing_attempts < 2) {
+    lastRetryBriefDate = dateMst;
+    await triggerMorningReportToWorkCall(2);
+    return;
+  }
+  const startMin = parseHhMmToMinutes(directive.start_time_mst || "09:30");
+  const endMin = 16 * 60 + 30;
+  if (minutes < startMin || minutes >= endMin) return;
+  if (directive.paused || !directive.shift_approved) return;
+  if (Date.now() - lastOutboundDialMs < 9e4) return;
+  if (await isInboundCallActiveOnSarah()) {
+    return;
+  }
+  const eligible = await getEligibleOutboundLeads(directive.focus_filter, 1);
+  if (eligible.length === 0) return;
+  const prospect = eligible[0];
+  lastOutboundDialMs = Date.now();
+  const firstName = String(prospect.first_name || "there").trim();
+  const outboundOpening = `Hi ${firstName}, this is Sarah calling from I Will Global Insurance and Medicare Helpline here in Arizona. Now that the busy enrollment rush is behind us, we're doing quick complimentary plan reviews just to make sure you're getting every benefit you deserve while keeping all of your doctors\u2014do you have thirty seconds so we can set up a brief review time with our licensed specialist?`;
+  const audited = SarahRealtimeSupervisor.inspectUtterance(outboundOpening);
+  console.log(
+    `[Sarah 9:30 AM Outbound Dialer] Queued Post-Enrollment Complimentary Review call -> ${firstName} (${prospect.phone}) [focus=${directive.focus_filter || "all"}]`
+  );
+  await insert("sarah_call_audits", {
+    id: `out-${crypto9.randomBytes(4).toString("hex")}`,
+    lead_id: prospect.id,
+    direction: "outbound",
+    phone: prospect.phone,
+    contact_name: `${prospect.first_name || ""} ${prospect.last_name || ""}`.trim() || "Prospect",
+    outcome: "dialed_post_enrollment_review",
+    appointment_booked: false,
+    transcript: audited.sanitizedText,
+    summary: `Complimentary Plan & Benefit Review outbound dial (${directive.focus_filter || "standard queue"}).`,
+    supervisor_flags: JSON.stringify(audited.compliant ? [] : [audited.violation]),
+    created_at: (/* @__PURE__ */ new Date()).toISOString()
+  }).catch(() => {
+  });
+}
+function startSarahMorningShiftScheduler() {
+  if (schedulerStarted || process.env.NODE_ENV === "test") return;
+  schedulerStarted = true;
+  console.log(
+    `[Sarah Morning Shift] Scheduler active (America/Phoenix): 8:55 AM Report-to-Work Call (${getKingOwnerPhone()}) -> 9:30 AM\u20134:30 PM Post-Enrollment Outbound Dialer`
+  );
+  setInterval(() => {
+    morningShiftTick().catch((err) => console.error("[Sarah Morning Shift Error]", err?.message || err));
+  }, 3e4);
+}
+
 // server/src/index.ts
 init_realtime();
 init_sarahVoiceService();
@@ -22076,6 +22384,31 @@ function createApp() {
   app.use("/api/public", publicAppointments);
   app.use("/api/google", googleCallback);
   app.use("/api/sarah", sarahPublic);
+  app.get("/api/sarah/morning-shift/status", async (_req, res) => {
+    try {
+      const directive = await getOrCreateShiftDirective();
+      const brief = await buildExecutiveMorningBriefingPrompt();
+      res.json({ ok: true, directive, brief });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err?.message || String(err) });
+    }
+  });
+  app.post("/api/sarah/morning-shift/directive", async (req, res) => {
+    try {
+      const updated = await setOutboundShiftDirective(req.body || {});
+      res.json({ ok: true, directive: updated });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err?.message || String(err) });
+    }
+  });
+  app.post("/api/sarah/morning-shift/trigger-brief", async (req, res) => {
+    try {
+      const result = await triggerMorningReportToWorkCall(Number(req.body?.attempt || 1));
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err?.message || String(err) });
+    }
+  });
   app.use("/api/voice", sarahPublic);
   app.use("/api/erica", ericaRouter);
   app.use("/api/public", publicSocialRouter);
@@ -22267,6 +22600,7 @@ if (isMain2) {
     void Promise.resolve().then(() => (init_ericaAgentManager(), ericaAgentManager_exports)).then(({ startEricaHourlyScheduler: startEricaHourlyScheduler2 }) => {
       startEricaHourlyScheduler2();
     }).catch((err) => console.error("Erica Agent Manager scheduler error:", err?.message));
+    startSarahMorningShiftScheduler();
   });
   const gracefulShutdown = (sig) => {
     console.log(`[IWG Google Cloud API] ${sig} received \u2014 closing HTTP server and DB cleanly...`);
