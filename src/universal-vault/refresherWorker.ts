@@ -114,6 +114,7 @@ export async function refreshTenantOAuthConnection(tenantId: string, provider: s
       secretPayload: {
         ...conn.secret,
         access_token: String(data.access_token),
+        refresh_token: String(data.refresh_token || conn.secret.refresh_token),
       },
       scopes: conn.scopes,
       expiresAt,
@@ -148,7 +149,8 @@ export async function runMultiTenantRefreshCycle(): Promise<{ checked: number; r
     if (r.auth_type !== 'oauth2') continue;
     if (r.provider === 'google_workspace' || r.provider === 'youtube') {
       const expMs = r.expires_at ? new Date(r.expires_at).getTime() : 0;
-      if (expMs > 0 && expMs - Date.now() < 25 * 60 * 1000) {
+      // Perpetual OAuth Heartbeat: refresh 30 minutes before expiry
+      if (expMs > 0 && expMs - Date.now() < 30 * 60 * 1000) {
         if (await refreshTenantOAuthConnection(r.tenant_id, r.provider)) refreshed += 1;
       }
     } else if (runDailyProbe && (r.provider === 'meta' || r.provider === 'instagram')) {

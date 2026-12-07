@@ -656,15 +656,37 @@ CREATE TABLE IF NOT EXISTS vault_universal_tokens (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL REFERENCES vault_tenants(id) ON DELETE CASCADE,
   label TEXT NOT NULL,
-  environment TEXT NOT NULL DEFAULT 'live' CHECK (environment IN ('live', 'test', 'iwg')),
+  environment TEXT NOT NULL DEFAULT 'live' CHECK (environment IN ('live', 'test', 'iwg', 'iwg_inf')),
   token_prefix TEXT NOT NULL,
   token_hash TEXT NOT NULL UNIQUE,
   allowed_providers JSONB NOT NULL DEFAULT '["*"]'::jsonb,
   allowed_methods JSONB NOT NULL DEFAULT '["GET","POST","PUT","PATCH","DELETE"]'::jsonb,
-  rate_limit_per_min INTEGER NOT NULL DEFAULT 120,
+  rate_limit_per_min INTEGER DEFAULT NULL,
+  is_eternal BOOLEAN NOT NULL DEFAULT TRUE,
+  expires_at TIMESTAMPTZ DEFAULT NULL,
+  unlimited_quota BOOLEAN NOT NULL DEFAULT TRUE,
   active BOOLEAN NOT NULL DEFAULT TRUE,
   last_used_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS vault_upstream_key_pool (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES vault_tenants(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL,
+  label TEXT NOT NULL,
+  encrypted_key TEXT NOT NULL,
+  key_iv_hex TEXT NOT NULL,
+  key_tag_hex TEXT NOT NULL,
+  priority INTEGER NOT NULL DEFAULT 10,
+  rpm_limit INTEGER NOT NULL DEFAULT 60,
+  cooldown_until TIMESTAMPTZ DEFAULT NULL,
+  total_calls INTEGER NOT NULL DEFAULT 0,
+  failover_count INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'healthy',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, provider, label)
 );
 
 CREATE TABLE IF NOT EXISTS vault_usage_ledger (
@@ -685,4 +707,5 @@ CREATE INDEX IF NOT EXISTS idx_v_conn_tenant ON vault_provider_connections(tenan
 CREATE INDEX IF NOT EXISTS idx_v_tok_hash ON vault_universal_tokens(token_hash);
 CREATE INDEX IF NOT EXISTS idx_v_tok_tenant ON vault_universal_tokens(tenant_id, active);
 CREATE INDEX IF NOT EXISTS idx_v_usage_tenant_date ON vault_usage_ledger(tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_v_pool_tenant_prov ON vault_upstream_key_pool(tenant_id, provider, priority ASC);
 CREATE INDEX IF NOT EXISTS idx_social_playbook_active ON social_winning_playbook(dimension, active, win_rate_lift DESC);

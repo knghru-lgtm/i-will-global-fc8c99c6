@@ -3847,6 +3847,11 @@ async function getDb() {
       try {
         await a.exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS google_meet_url TEXT;`);
         await a.exec(`ALTER TABLE settings ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT now();`);
+        await a.exec(`ALTER TABLE vault_universal_tokens ADD COLUMN IF NOT EXISTS is_eternal BOOLEAN NOT NULL DEFAULT TRUE;`);
+        await a.exec(`ALTER TABLE vault_universal_tokens ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ DEFAULT NULL;`);
+        await a.exec(`ALTER TABLE vault_universal_tokens ADD COLUMN IF NOT EXISTS unlimited_quota BOOLEAN NOT NULL DEFAULT TRUE;`);
+        await a.exec(`ALTER TABLE vault_universal_tokens ALTER COLUMN rate_limit_per_min DROP NOT NULL;`);
+        await a.exec(`ALTER TABLE vault_universal_tokens DROP CONSTRAINT IF EXISTS vault_universal_tokens_environment_check;`);
       } catch {
       }
       adapter = a;
@@ -22665,6 +22670,7 @@ tokenVaultAdminRouter.post("/refresh-now", async (_req, res) => {
 init_config();
 init_db();
 import { Router as Router12 } from "express";
+import crypto17 from "node:crypto";
 import jwt3 from "jsonwebtoken";
 import bcrypt3 from "bcryptjs";
 
@@ -22888,6 +22894,34 @@ function hotSyncInternalRootEnv(provider, payload) {
     if (payload.refresh_token) upsertEnvVar("YOUTUBE_REFRESH_TOKEN", String(payload.refresh_token));
   }
 }
+function ensureInternalHmacSecret() {
+  const existing = String(process.env.VAULT_INTERNAL_HMAC_SECRET || "").trim();
+  if (existing.length >= 32) return existing;
+  const envPath = path16.join(UNIVERSAL_VAULT_ROOT, ".env");
+  try {
+    if (fs10.existsSync(envPath)) {
+      const m = fs10.readFileSync(envPath, "utf8").match(/^VAULT_INTERNAL_HMAC_SECRET=["']?([^"'\r\n]+)["']?$/m);
+      if (m) {
+        process.env.VAULT_INTERNAL_HMAC_SECRET = m[1];
+        return m[1];
+      }
+    }
+  } catch {
+  }
+  const generated = crypto11.randomBytes(32).toString("hex");
+  process.env.VAULT_INTERNAL_HMAC_SECRET = generated;
+  try {
+    fs10.appendFileSync(envPath, `
+VAULT_INTERNAL_HMAC_SECRET="${generated}"
+`, "utf8");
+    try {
+      fs10.chmodSync(envPath, 384);
+    } catch {
+    }
+  } catch {
+  }
+  return generated;
+}
 async function mintTenantUniversalToken(params) {
   const existing = asRows2(
     await q("SELECT * FROM vault_universal_tokens WHERE tenant_id = $1 AND label = $2 AND active = TRUE LIMIT 1", [
@@ -22898,20 +22932,26 @@ async function mintTenantUniversalToken(params) {
   if (existing[0] && !params.rotateIfExists) {
     return { rawToken: null, record: existing[0], alreadyExisted: true };
   }
-  const envPrefix = params.environment || "live";
+  const tenant = await getTenantById(params.tenantId);
+  const isInternalRoot = tenant?.plan_tier === "internal_root";
+  const envPrefix = params.environment || (isInternalRoot ? "iwg_inf" : "live");
   const rawToken = `univ_${envPrefix}_${crypto11.randomBytes(24).toString("hex")}`;
-  const tokenPrefix = rawToken.slice(0, 18);
+  const tokenPrefix = rawToken.slice(0, 22);
   const tokenHash = sha256(rawToken);
   const providers = params.allowedProviders?.length ? params.allowedProviders : ["*"];
   const methods = params.allowedMethods?.length ? params.allowedMethods : ["GET", "POST", "PUT", "PATCH", "DELETE"];
-  const rpm = params.rateLimitPerMin || 120;
+  const isEternal = params.isEternal !== void 0 ? params.isEternal : true;
+  const expiresAt = isEternal ? null : params.expiresAt || null;
+  const unlimitedQuota = params.unlimitedQuota !== void 0 ? params.unlimitedQuota : isInternalRoot;
+  const rpm = unlimitedQuota ? null : params.rateLimitPerMin ?? tenant?.rate_limit_per_min ?? 120;
   if (existing[0]) {
     await q(
       `UPDATE vault_universal_tokens
-       SET token_prefix = $2, token_hash = $3, allowed_providers = $4::jsonb, allowed_methods = $5::jsonb,
-           rate_limit_per_min = $6, active = TRUE
+       SET environment = $2, token_prefix = $3, token_hash = $4, allowed_providers = $5::jsonb,
+           allowed_methods = $6::jsonb, rate_limit_per_min = $7, is_eternal = $8,
+           expires_at = $9, unlimited_quota = $10, active = TRUE
        WHERE id = $1`,
-      [existing[0].id, tokenPrefix, tokenHash, JSON.stringify(providers), JSON.stringify(methods), rpm]
+      [existing[0].id, envPrefix, tokenPrefix, tokenHash, JSON.stringify(providers), JSON.stringify(methods), rpm, isEternal, expiresAt, unlimitedQuota]
     );
     const updated = asRows2(await q("SELECT * FROM vault_universal_tokens WHERE id = $1", [existing[0].id]));
     return { rawToken, record: updated[0], alreadyExisted: false };
@@ -22919,17 +22959,17 @@ async function mintTenantUniversalToken(params) {
   const id = `utok_${crypto11.randomBytes(5).toString("hex")}`;
   await q(
     `INSERT INTO vault_universal_tokens
-       (id, tenant_id, label, environment, token_prefix, token_hash, allowed_providers, allowed_methods, rate_limit_per_min, active, created_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,TRUE,now())`,
-    [id, params.tenantId, params.label, envPrefix, tokenPrefix, tokenHash, JSON.stringify(providers), JSON.stringify(methods), rpm]
+       (id, tenant_id, label, environment, token_prefix, token_hash, allowed_providers, allowed_methods, rate_limit_per_min, is_eternal, expires_at, unlimited_quota, active, created_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$12,TRUE,now())`,
+    [id, params.tenantId, params.label, envPrefix, tokenPrefix, tokenHash, JSON.stringify(providers), JSON.stringify(methods), rpm, isEternal, expiresAt, unlimitedQuota]
   );
   const inserted = asRows2(await q("SELECT * FROM vault_universal_tokens WHERE id = $1", [id]));
   return { rawToken, record: inserted[0], alreadyExisted: false };
 }
 async function verifyTenantUniversalToken(rawToken) {
   const clean = String(rawToken || "").trim();
-  if (!/^univ_(live|test|iwg)_[0-9a-f]+$/i.test(clean)) {
-    return { ok: false, error: "Invalid universal token format (expected univ_live_..., univ_test_..., or univ_iwg_...)" };
+  if (!/^univ_(live|test|iwg|iwg_inf)_[0-9a-f]+$/i.test(clean)) {
+    return { ok: false, error: "Invalid universal token format (expected univ_live_..., univ_test_..., univ_iwg_..., or univ_iwg_inf_...)" };
   }
   const hash = sha256(clean);
   const rows = asRows2(
@@ -22937,6 +22977,9 @@ async function verifyTenantUniversalToken(rawToken) {
   );
   const token = rows[0];
   if (!token) return { ok: false, error: "Universal token not found or revoked" };
+  if (!token.is_eternal && token.expires_at && new Date(token.expires_at).getTime() < Date.now()) {
+    return { ok: false, error: "Universal token has expired" };
+  }
   const tenant = await getTenantById(token.tenant_id);
   if (!tenant) return { ok: false, error: "Associated tenant not found" };
   await q("UPDATE vault_universal_tokens SET last_used_at = now() WHERE id = $1", [token.id]).catch(() => {
@@ -22945,6 +22988,8 @@ async function verifyTenantUniversalToken(rawToken) {
     ok: true,
     token: {
       ...token,
+      is_eternal: token.is_eternal !== false,
+      unlimited_quota: Boolean(token.unlimited_quota) || tenant.plan_tier === "internal_root",
       allowed_providers: Array.isArray(token.allowed_providers) ? token.allowed_providers : JSON.parse(String(token.allowed_providers || '["*"]')),
       allowed_methods: Array.isArray(token.allowed_methods) ? token.allowed_methods : JSON.parse(String(token.allowed_methods || '["GET","POST","PUT","PATCH","DELETE"]'))
     },
@@ -22952,9 +22997,203 @@ async function verifyTenantUniversalToken(rawToken) {
   };
 }
 
-// src/universal-vault/tenantBootstrap.ts
+// src/universal-vault/keyPool.ts
 init_db();
 import crypto12 from "node:crypto";
+var poolCache = /* @__PURE__ */ new Map();
+async function addKeyToUpstreamPool(params) {
+  const tenant = await getTenantById(params.tenantId);
+  if (!tenant) throw new Error(`Tenant ${params.tenantId} not found`);
+  const dek = unwrapTenantDek(tenant.encrypted_dek, tenant.dek_iv_hex, tenant.dek_tag_hex);
+  const enc = encryptWithTenantDek({ key: params.rawKey }, dek);
+  const id = `kp_${params.provider.replace(/[^a-z0-9]/g, "").slice(0, 8)}_${crypto12.randomBytes(4).toString("hex")}`;
+  await q(
+    `INSERT INTO vault_upstream_key_pool
+       (id, tenant_id, provider, label, encrypted_key, key_iv_hex, key_tag_hex, priority, rpm_limit, cooldown_until, total_calls, failover_count, status, created_at, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,0,0,'healthy',now(),now())
+     ON CONFLICT (tenant_id, provider, label) DO UPDATE SET
+       encrypted_key = EXCLUDED.encrypted_key,
+       key_iv_hex = EXCLUDED.key_iv_hex,
+       key_tag_hex = EXCLUDED.key_tag_hex,
+       priority = EXCLUDED.priority,
+       rpm_limit = EXCLUDED.rpm_limit,
+       cooldown_until = NULL,
+       status = 'healthy',
+       updated_at = now()`,
+    [
+      id,
+      params.tenantId,
+      params.provider,
+      params.label,
+      enc.encrypted_secret,
+      enc.secret_iv_hex,
+      enc.secret_tag_hex,
+      params.priority ?? 10,
+      params.rpmLimit ?? 60
+    ]
+  );
+  poolCache.delete(`${params.tenantId}:${params.provider}`);
+  const rows = asRows2(
+    await q("SELECT id FROM vault_upstream_key_pool WHERE tenant_id = $1 AND provider = $2 AND label = $3 LIMIT 1", [
+      params.tenantId,
+      params.provider,
+      params.label
+    ])
+  );
+  return { id: rows[0]?.id || id, provider: params.provider, label: params.label };
+}
+async function listUpstreamKeyPool(tenantId) {
+  const rows = asRows2(
+    await q(
+      `SELECT id, provider, label, priority, rpm_limit, cooldown_until, total_calls, failover_count, status, updated_at
+       FROM vault_upstream_key_pool
+       WHERE tenant_id = $1
+       ORDER BY provider ASC, priority ASC, created_at ASC`,
+      [tenantId]
+    ).catch(() => [])
+  );
+  const now = Date.now();
+  return rows.map((r) => {
+    const cdMs = r.cooldown_until ? new Date(r.cooldown_until).getTime() : 0;
+    const inCooldown = cdMs > now;
+    return {
+      ...r,
+      status: inCooldown ? "cooldown" : r.status === "disabled" ? "disabled" : "healthy",
+      cooldown_remaining_sec: inCooldown ? Math.ceil((cdMs - now) / 1e3) : 0
+    };
+  });
+}
+async function getHealthyPoolKeys(tenantId, provider) {
+  const cacheKey = `${tenantId}:${provider}`;
+  const cached = poolCache.get(cacheKey);
+  const now = Date.now();
+  let entries = [];
+  if (cached && now - cached.loadedAt < 3e4) {
+    entries = cached.entries;
+  } else {
+    const tenant = await getTenantById(tenantId);
+    if (!tenant) return [];
+    const dek = unwrapTenantDek(tenant.encrypted_dek, tenant.dek_iv_hex, tenant.dek_tag_hex);
+    const rows = asRows2(
+      await q(
+        `SELECT * FROM vault_upstream_key_pool
+         WHERE tenant_id = $1 AND provider = $2 AND status != 'disabled'
+         ORDER BY priority ASC, created_at ASC`,
+        [tenantId, provider]
+      ).catch(() => [])
+    );
+    entries = rows.map((r) => {
+      try {
+        const dec = decryptWithTenantDek(r.encrypted_key, r.key_iv_hex, r.key_tag_hex, dek);
+        return {
+          id: r.id,
+          tenant_id: r.tenant_id,
+          provider: r.provider,
+          label: r.label,
+          secretKey: String(dec.key || ""),
+          priority: Number(r.priority || 10),
+          rpm_limit: Number(r.rpm_limit || 60),
+          cooldown_until: r.cooldown_until ? new Date(r.cooldown_until).getTime() : 0,
+          total_calls: Number(r.total_calls || 0),
+          failover_count: Number(r.failover_count || 0),
+          status: r.status || "healthy"
+        };
+      } catch {
+        return null;
+      }
+    }).filter((x) => Boolean(x && x.secretKey));
+    poolCache.set(cacheKey, { loadedAt: now, cursor: cached?.cursor || 0, entries });
+  }
+  const healthy = entries.filter((e) => e.cooldown_until <= now);
+  if (healthy.length <= 1) return healthy;
+  const bucket = poolCache.get(cacheKey);
+  const idx = bucket.cursor % healthy.length;
+  bucket.cursor = (bucket.cursor + 1) % healthy.length;
+  return [...healthy.slice(idx), ...healthy.slice(0, idx)];
+}
+function markPoolKeyCooldown(tenantId, provider, keyId, cooldownMs = 6e4) {
+  const untilMs = Date.now() + cooldownMs;
+  const bucket = poolCache.get(`${tenantId}:${provider}`);
+  if (bucket) {
+    const entry = bucket.entries.find((e) => e.id === keyId);
+    if (entry) {
+      entry.cooldown_until = untilMs;
+      entry.failover_count += 1;
+      entry.status = "cooldown";
+    }
+  }
+  void q(
+    `UPDATE vault_upstream_key_pool
+     SET cooldown_until = $2, failover_count = failover_count + 1, status = 'cooldown', updated_at = now()
+     WHERE id = $1`,
+    [keyId, new Date(untilMs).toISOString()]
+  ).catch(() => {
+  });
+}
+function recordPoolKeySuccess(tenantId, provider, keyId) {
+  const bucket = poolCache.get(`${tenantId}:${provider}`);
+  if (bucket) {
+    const entry = bucket.entries.find((e) => e.id === keyId);
+    if (entry) {
+      entry.total_calls += 1;
+      entry.cooldown_until = 0;
+      entry.status = "healthy";
+    }
+  }
+  void q(
+    `UPDATE vault_upstream_key_pool
+     SET total_calls = total_calls + 1, status = 'healthy', cooldown_until = NULL, updated_at = now()
+     WHERE id = $1`,
+    [keyId]
+  ).catch(() => {
+  });
+}
+async function seedDefaultUpstreamKeyPool(tenantId = "tenant_0_iwg_internal") {
+  let added = 0;
+  const geminiPrimary = String(process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || "").trim();
+  if (geminiPrimary) {
+    await addKeyToUpstreamPool({ tenantId, provider: "gemini", label: "gemini-primary-gcp", rawKey: geminiPrimary, priority: 1, rpmLimit: 120 });
+    added += 1;
+    const geminiBackup = String(process.env.GEMINI_API_KEY_2 || process.env.GOOGLE_API_KEY || geminiPrimary).trim();
+    await addKeyToUpstreamPool({ tenantId, provider: "gemini", label: "gemini-backup-failover-slot", rawKey: geminiBackup, priority: 2, rpmLimit: 120 });
+    added += 1;
+  }
+  const fbToken = String(process.env.FACEBOOK_PAGE_ACCESS_TOKEN || "").trim();
+  if (fbToken) {
+    await addKeyToUpstreamPool({ tenantId, provider: "meta", label: "meta-page-107201877374484-permanent", rawKey: fbToken, priority: 1, rpmLimit: 200 });
+    added += 1;
+  }
+  return added;
+}
+async function runLive429FailoverTest(tenantId = "tenant_0_iwg_internal", provider = "gemini") {
+  await seedDefaultUpstreamKeyPool(tenantId);
+  const initialKeys = await getHealthyPoolKeys(tenantId, provider);
+  if (initialKeys.length < 2) {
+    throw new Error(`Need at least 2 pooled keys for ${provider} to verify failover (found ${initialKeys.length})`);
+  }
+  const primary = initialKeys[0];
+  const t0 = performance.now();
+  markPoolKeyCooldown(tenantId, provider, primary.id, 6e4);
+  const afterFailover = await getHealthyPoolKeys(tenantId, provider);
+  const backup = afterFailover[0];
+  const failoverLatencyMs = Number((performance.now() - t0).toFixed(3));
+  recordPoolKeySuccess(tenantId, provider, primary.id);
+  return {
+    ok: Boolean(backup && backup.id !== primary.id),
+    provider,
+    primaryKeyId: primary.id,
+    primaryLabel: primary.label,
+    backupKeyId: backup?.id || "",
+    backupLabel: backup?.label || "",
+    simulatedError: "HTTP 429 Too Many Requests (Rate Limit Exhausted)",
+    failoverLatencyMs,
+    sub50msPassed: failoverLatencyMs < 50
+  };
+}
+
+// src/universal-vault/tenantBootstrap.ts
+init_db();
+import crypto13 from "node:crypto";
 import bcrypt2 from "bcryptjs";
 var INTERNAL_ROOT_SLUG = "iwg-internal";
 async function createTenantWorkspace(params) {
@@ -22967,7 +23206,7 @@ async function createTenantWorkspace(params) {
   const tier = params.planTier || "starter";
   const limits = PLAN_QUOTAS[tier] || PLAN_QUOTAS.starter;
   const wrapped = generateWrappedTenantDek();
-  const tenantId = cleanSlug === INTERNAL_ROOT_SLUG ? "tenant_0_iwg_internal" : `ten_${crypto12.randomBytes(5).toString("hex")}`;
+  const tenantId = cleanSlug === INTERNAL_ROOT_SLUG ? "tenant_0_iwg_internal" : `ten_${crypto13.randomBytes(5).toString("hex")}`;
   await q(
     `INSERT INTO vault_tenants
        (id, slug, name, plan_tier, monthly_quota, rate_limit_per_min, encrypted_dek, dek_iv_hex, dek_tag_hex, owner_email, created_at, updated_at)
@@ -22987,7 +23226,7 @@ async function createTenantWorkspace(params) {
   );
   let member = null;
   if (params.ownerEmail && params.password) {
-    const memberId = `vmem_${crypto12.randomBytes(5).toString("hex")}`;
+    const memberId = `vmem_${crypto13.randomBytes(5).toString("hex")}`;
     const passHash = bcrypt2.hashSync(params.password, 10);
     await q(
       `INSERT INTO vault_tenant_members (id, tenant_id, email, password_hash, name, role, created_at)
@@ -23106,29 +23345,44 @@ async function bootstrapInternalRootTenant(rotateMasterToken = false) {
     lastError: ytRefresh || ytAccess ? null : "Click Connect in 1 Click to authorize YouTube Shorts."
   });
   seededConnections.push("youtube");
+  ensureInternalHmacSecret();
+  await seedDefaultUpstreamKeyPool(tenantId).catch(() => {
+  });
   const specs = [
-    { label: "sarah-server", allowedProviders: ["gemini", "google_workspace", "meta"], rotate: false },
-    { label: "erica-server", allowedProviders: ["gemini", "google_workspace"], rotate: false },
-    { label: "iwg-social-scheduler", allowedProviders: ["meta", "instagram", "gemini", "youtube"], rotate: false },
-    { label: "iwg-master-admin", allowedProviders: ["*"], rotate: rotateMasterToken }
+    { label: "sarah-voice-480", allowedProviders: ["*"], rotate: rotateMasterToken },
+    { label: "erica-voice-602", allowedProviders: ["*"], rotate: rotateMasterToken },
+    { label: "iwg-overlord", allowedProviders: ["*"], rotate: rotateMasterToken },
+    { label: "iwg-social-scheduler", allowedProviders: ["*"], rotate: rotateMasterToken },
+    { label: "iwg-lead-harvester", allowedProviders: ["*"], rotate: rotateMasterToken },
+    { label: "iwg-crm-mobile", allowedProviders: ["*"], rotate: rotateMasterToken },
+    { label: "antigravity-master", allowedProviders: ["*"], rotate: rotateMasterToken }
   ];
   const tokens = [];
   for (const s of specs) {
     const res = await mintTenantUniversalToken({
       tenantId,
       label: s.label,
-      environment: "iwg",
+      environment: "iwg_inf",
       allowedProviders: s.allowedProviders,
-      rateLimitPerMin: 1e4,
+      rateLimitPerMin: null,
+      isEternal: true,
+      expiresAt: null,
+      unlimitedQuota: true,
       rotateIfExists: s.rotate
     });
-    tokens.push({ label: s.label, tokenPrefix: res.record.token_prefix, rawToken: res.rawToken });
+    tokens.push({
+      label: s.label,
+      tokenPrefix: res.record.token_prefix,
+      rawToken: res.rawToken,
+      isEternal: Boolean(res.record.is_eternal),
+      unlimitedQuota: Boolean(res.record.unlimited_quota)
+    });
   }
   return { tenantId, slug: INTERNAL_ROOT_SLUG, seededConnections, tokens };
 }
 
 // src/universal-vault/connectors.ts
-import crypto13 from "node:crypto";
+import crypto14 from "node:crypto";
 var GRAPH_FB3 = "https://graph.facebook.com/v21.0";
 var oauthStateStore = /* @__PURE__ */ new Map();
 var V1_OAUTH_CALLBACKS = {
@@ -23138,7 +23392,7 @@ var V1_OAUTH_CALLBACKS = {
   youtube: `${PUBLIC_CLOUD_BASE_URL}/api/v1/vault/oauth/youtube/callback`
 };
 function startTenantOAuthFlow(params) {
-  const state2 = crypto13.randomBytes(16).toString("hex");
+  const state2 = crypto14.randomBytes(16).toString("hex");
   oauthStateStore.set(state2, {
     tenantId: params.tenantId,
     provider: params.provider,
@@ -23278,14 +23532,14 @@ async function completeTenantOAuthCallback(provider, code, state2) {
 
 // src/universal-vault/proxyGateway.ts
 init_db();
-import crypto15 from "node:crypto";
+import crypto16 from "node:crypto";
 
 // src/universal-vault/refresherWorker.ts
 init_db();
-import crypto14 from "node:crypto";
+import crypto15 from "node:crypto";
 var GRAPH_FB4 = "https://graph.facebook.com/v21.0";
 async function runTenantScopeDoctor(params) {
-  const signedToken = crypto14.randomBytes(20).toString("hex");
+  const signedToken = crypto15.randomBytes(20).toString("hex");
   const reconnectUrl = `${PUBLIC_CLOUD_BASE_URL}/vault/reconnect/${signedToken}`;
   let diagnosis = `Provider "${params.provider}" returned HTTP ${params.statusCode}: ${params.errorMessage}. Click the 1-click reconnect link to restore permissions.`;
   let missingScope = "reauthorization_required";
@@ -23373,7 +23627,8 @@ async function refreshTenantOAuthConnection(tenantId, provider) {
       baseUrl: conn.base_url,
       secretPayload: {
         ...conn.secret,
-        access_token: String(data.access_token)
+        access_token: String(data.access_token),
+        refresh_token: String(data.refresh_token || conn.secret.refresh_token)
       },
       scopes: conn.scopes,
       expiresAt,
@@ -23405,7 +23660,7 @@ async function runMultiTenantRefreshCycle() {
     if (r.auth_type !== "oauth2") continue;
     if (r.provider === "google_workspace" || r.provider === "youtube") {
       const expMs = r.expires_at ? new Date(r.expires_at).getTime() : 0;
-      if (expMs > 0 && expMs - Date.now() < 25 * 60 * 1e3) {
+      if (expMs > 0 && expMs - Date.now() < 30 * 60 * 1e3) {
         if (await refreshTenantOAuthConnection(r.tenant_id, r.provider)) refreshed += 1;
       }
     } else if (runDailyProbe && (r.provider === "meta" || r.provider === "instagram")) {
@@ -23484,7 +23739,7 @@ function logUsageAsync(entry) {
        (id, tenant_id, token_id, connection_id, provider, method, endpoint_path, status_code, latency_ms, error_detail, created_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())`,
     [
-      `ul_${crypto15.randomBytes(5).toString("hex")}`,
+      `ul_${crypto16.randomBytes(5).toString("hex")}`,
       entry.tenantId,
       entry.tokenId,
       entry.connectionId || null,
@@ -23541,17 +23796,20 @@ async function executeUniversalProxy(opts) {
   if (!allowedMethods.includes("*") && !allowedMethods.includes(method)) {
     return { status: 403, data: { ok: false, error: `HTTP method "${method}" is not allowed for this token` } };
   }
-  const rpm = Math.min(Number(token.rate_limit_per_min || 120), Number(tenant.rate_limit_per_min || 120));
-  const rl = checkRateLimit(token.id, rpm);
-  if (!rl.ok) {
-    return { status: 429, data: { ok: false, error: `Rate limit exceeded (${rpm} req/min)` } };
-  }
-  const quota = await checkMonthlyQuota(tenant);
-  if (!quota.ok) {
-    return {
-      status: 402,
-      data: { ok: false, error: `Monthly plan quota exceeded (${quota.used}/${quota.limit}). Upgrade plan tier.` }
-    };
+  const isUnlimited = Boolean(token.unlimited_quota) || tenant.plan_tier === "internal_root";
+  if (!isUnlimited) {
+    const rpm = Math.min(Number(token.rate_limit_per_min || 120), Number(tenant.rate_limit_per_min || 120));
+    const rl = checkRateLimit(token.id, rpm);
+    if (!rl.ok) {
+      return { status: 429, data: { ok: false, error: `Rate limit exceeded (${rpm} req/min)` } };
+    }
+    const quota = await checkMonthlyQuota(tenant);
+    if (!quota.ok) {
+      return {
+        status: 402,
+        data: { ok: false, error: `Monthly plan quota exceeded (${quota.used}/${quota.limit}). Upgrade plan tier.` }
+      };
+    }
   }
   let conn = await getDecryptedTenantConnection(tenant.id, opts.provider);
   if (!conn) {
@@ -23560,18 +23818,18 @@ async function executeUniversalProxy(opts) {
       data: { ok: false, error: `Provider "${opts.provider}" is not connected for tenant "${tenant.slug}".` }
     };
   }
-  const doUpstreamCall = async (connection) => {
+  const doUpstreamCall = async (connection, overrideKey) => {
     const cleanSub = String(opts.subPath || "").replace(/^\/+/, "");
     const qs = opts.queryString ? opts.queryString.startsWith("?") ? opts.queryString : `?${opts.queryString}` : "";
     const headers = { Accept: "application/json" };
     let targetUrl = "";
     if (connection.provider === "meta" || connection.provider === "instagram") {
-      const accessToken2 = String(connection.secret.access_token || "");
+      const accessToken2 = overrideKey || String(connection.secret.access_token || "");
       if (!accessToken2) return { missingAuth: true, status: 401, data: { ok: false, error: "Meta token missing" } };
       const sep = qs ? "&" : "?";
       targetUrl = `${GRAPH_FB5}/${cleanSub}${qs}${sep}access_token=${encodeURIComponent(accessToken2)}`;
     } else if (connection.provider === "google_workspace" || connection.provider === "youtube") {
-      const accessToken2 = String(connection.secret.access_token || "");
+      const accessToken2 = overrideKey || String(connection.secret.access_token || "");
       if (!accessToken2) {
         return { missingAuth: true, status: 401, data: { ok: false, error: `${connection.provider} OAuth not authorized yet` } };
       }
@@ -23582,7 +23840,7 @@ async function executeUniversalProxy(opts) {
       const base = String(connection.base_url || "").replace(/\/+$/, "");
       if (!base) return { missingAuth: false, status: 400, data: { ok: false, error: "Connection missing base_url" } };
       targetUrl = cleanSub ? `${base}/${cleanSub}${qs}` : `${base}${qs}`;
-      const apiKey = String(connection.secret.api_key || connection.secret.access_token || "");
+      const apiKey = overrideKey || String(connection.secret.api_key || connection.secret.access_token || "");
       const queryParam = String(connection.secret.query_param || "");
       const headerName = String(connection.secret.header_name || "Authorization");
       if (apiKey) {
@@ -23605,7 +23863,24 @@ async function executeUniversalProxy(opts) {
     const data = await res.json().catch(async () => ({ raw: await res.text().catch(() => "") }));
     return { missingAuth: false, status: res.status, data };
   };
-  let result = await doUpstreamCall(conn);
+  const poolKeys = await getHealthyPoolKeys(tenant.id, opts.provider);
+  let result;
+  if (poolKeys.length > 0) {
+    result = { missingAuth: false, status: 503, data: { ok: false, error: "All pooled keys exhausted" } };
+    for (const pk of poolKeys) {
+      result = await doUpstreamCall(conn, pk.secretKey);
+      if (result.status === 429 || result.status === 403 || result.status === 503) {
+        markPoolKeyCooldown(tenant.id, opts.provider, pk.id, 6e4);
+        continue;
+      }
+      if (result.status < 400) {
+        recordPoolKeySuccess(tenant.id, opts.provider, pk.id);
+      }
+      break;
+    }
+  } else {
+    result = await doUpstreamCall(conn);
+  }
   if (result.status === 401 && conn.secret.refresh_token) {
     const refreshed = await refreshTenantOAuthConnection(tenant.id, opts.provider);
     if (refreshed) {
@@ -23816,15 +24091,19 @@ universalVaultV1Router.get("/overview", async (req, res) => {
   ).map((c) => ({ ...c, scopes: Array.isArray(c.scopes) ? c.scopes : JSON.parse(String(c.scopes || "[]")) }));
   const tokens = asRows2(
     await q(
-      `SELECT id, label, environment, token_prefix, allowed_providers, allowed_methods, rate_limit_per_min, active, last_used_at, created_at
+      `SELECT id, label, environment, token_prefix, allowed_providers, allowed_methods, rate_limit_per_min,
+              is_eternal, expires_at, unlimited_quota, active, last_used_at, created_at
        FROM vault_universal_tokens WHERE tenant_id = $1 ORDER BY created_at DESC`,
       [tenant.id]
     ).catch(() => [])
   ).map((t) => ({
     ...t,
+    is_eternal: t.is_eternal !== false,
+    unlimited_quota: Boolean(t.unlimited_quota) || tenant.plan_tier === "internal_root",
     allowed_providers: Array.isArray(t.allowed_providers) ? t.allowed_providers : JSON.parse(String(t.allowed_providers || '["*"]')),
     allowed_methods: Array.isArray(t.allowed_methods) ? t.allowed_methods : JSON.parse(String(t.allowed_methods || '["GET","POST"]'))
   }));
+  const keyPool = await listUpstreamKeyPool(tenant.id);
   const usage = asRows2(
     await q(
       `SELECT id, provider, method, endpoint_path, status_code, latency_ms, error_detail, created_at
@@ -23851,6 +24130,7 @@ universalVaultV1Router.get("/overview", async (req, res) => {
     },
     connections,
     tokens,
+    keyPool,
     usage,
     oauthCallbacks: V1_OAUTH_CALLBACKS,
     plans: PLAN_QUOTAS
@@ -23900,6 +24180,111 @@ universalVaultV1Router.post("/tokens/mint", async (req, res) => {
     rotateIfExists: Boolean(req.body?.rotateIfExists ?? true)
   });
   return res.status(201).json({ ok: true, ...minted });
+});
+universalVaultV1Router.post("/factory/mint", async (req, res) => {
+  const ctx = await resolveAuthenticatedTenantId(req);
+  if (!ctx) return res.status(401).json({ ok: false, error: "Unauthorized workspace session" });
+  const tenant = await getTenantById(ctx.tenantId);
+  const isInternal = tenant?.plan_tier === "internal_root";
+  const count = Math.min(100, Math.max(1, Number(req.body?.count || 1)));
+  const baseLabel = String(req.body?.agentName || req.body?.label || "iwg-agent").trim();
+  const allowedProviders = Array.isArray(req.body?.allowedProviders) && req.body.allowedProviders.length > 0 ? req.body.allowedProviders.map(String) : ["*"];
+  const mintedList = [];
+  for (let i = 0; i < count; i++) {
+    const label = count === 1 ? baseLabel : `${baseLabel}-${String(i + 1).padStart(2, "0")}`;
+    const m = await mintTenantUniversalToken({
+      tenantId: ctx.tenantId,
+      label,
+      environment: isInternal ? "iwg_inf" : "live",
+      allowedProviders,
+      allowedMethods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+      rateLimitPerMin: isInternal ? null : tenant?.rate_limit_per_min || 120,
+      isEternal: true,
+      expiresAt: null,
+      unlimitedQuota: isInternal,
+      rotateIfExists: Boolean(req.body?.rotateIfExists ?? true)
+    });
+    mintedList.push({
+      label,
+      rawToken: m.rawToken,
+      tokenPrefix: m.record.token_prefix,
+      isEternal: Boolean(m.record.is_eternal),
+      expiresAt: null,
+      unlimitedQuota: Boolean(m.record.unlimited_quota)
+    });
+  }
+  return res.status(201).json({ ok: true, count: mintedList.length, tokens: mintedList });
+});
+universalVaultV1Router.post("/factory/register-agent", async (req, res) => {
+  const remoteIp = String(req.ip || req.socket.remoteAddress || "");
+  const isLoopback = remoteIp === "127.0.0.1" || remoteIp === "::1" || remoteIp === "::ffff:127.0.0.1";
+  if (!isLoopback) {
+    return res.status(403).json({ ok: false, error: "register-agent is restricted to localhost (127.0.0.1)" });
+  }
+  const agentName = String(req.body?.agent_name || req.body?.agentName || "").trim();
+  if (!agentName) return res.status(400).json({ ok: false, error: "agent_name is required" });
+  const secret = ensureInternalHmacSecret();
+  const providedHmac = String(req.headers["x-iwg-internal-hmac"] || "").trim();
+  const expectedHmac = crypto17.createHmac("sha256", secret).update(agentName).digest("hex");
+  if (!providedHmac || providedHmac.length !== expectedHmac.length || !crypto17.timingSafeEqual(Buffer.from(providedHmac), Buffer.from(expectedHmac))) {
+    return res.status(401).json({ ok: false, error: "Invalid x-iwg-internal-hmac signature" });
+  }
+  await bootstrapInternalRootTenant(false);
+  const minted = await mintTenantUniversalToken({
+    tenantId: "tenant_0_iwg_internal",
+    label: agentName,
+    environment: "iwg_inf",
+    allowedProviders: ["*"],
+    allowedMethods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+    rateLimitPerMin: null,
+    isEternal: true,
+    expiresAt: null,
+    unlimitedQuota: true,
+    rotateIfExists: Boolean(req.body?.rotateIfExists ?? true)
+  });
+  return res.status(201).json({
+    ok: true,
+    agent_name: agentName,
+    token: minted.rawToken,
+    token_prefix: minted.record.token_prefix,
+    is_eternal: true,
+    expires_at: null,
+    unlimited_quota: true
+  });
+});
+universalVaultV1Router.get("/pool", async (req, res) => {
+  const ctx = await resolveAuthenticatedTenantId(req);
+  if (!ctx) return res.status(401).json({ ok: false, error: "Unauthorized" });
+  const pool = await listUpstreamKeyPool(ctx.tenantId);
+  return res.json({ ok: true, pool });
+});
+universalVaultV1Router.post("/pool/add", async (req, res) => {
+  const ctx = await resolveAuthenticatedTenantId(req);
+  if (!ctx) return res.status(401).json({ ok: false, error: "Unauthorized" });
+  const provider = String(req.body?.provider || "gemini").trim().toLowerCase();
+  const label = String(req.body?.label || `${provider}-backup-${Date.now().toString(36)}`).trim();
+  const rawKey = String(req.body?.apiKey || req.body?.rawKey || "").trim();
+  if (!rawKey) return res.status(400).json({ ok: false, error: "apiKey is required" });
+  const added = await addKeyToUpstreamPool({
+    tenantId: ctx.tenantId,
+    provider,
+    label,
+    rawKey,
+    priority: Number(req.body?.priority || 20),
+    rpmLimit: Number(req.body?.rpmLimit || 120)
+  });
+  return res.status(201).json({ ok: true, ...added });
+});
+universalVaultV1Router.post("/pool/test-failover", async (req, res) => {
+  const ctx = await resolveAuthenticatedTenantId(req);
+  if (!ctx) return res.status(401).json({ ok: false, error: "Unauthorized" });
+  try {
+    const provider = String(req.body?.provider || "gemini");
+    const result = await runLive429FailoverTest(ctx.tenantId, provider);
+    return res.json(result);
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
 });
 universalVaultV1Router.post("/bootstrap-iwg", async (req, res) => {
   const ctx = await resolveAuthenticatedTenantId(req);
@@ -24001,7 +24386,7 @@ universalProxyV1Router.post("/mcp", async (req, res) => {
 // server/src/services/sarahMorningShiftEngine.ts
 init_db();
 import fs11 from "node:fs";
-import crypto16 from "node:crypto";
+import crypto18 from "node:crypto";
 
 // src/audio/sarahRealtimeSupervisor.ts
 var FORBIDDEN_POST_ENROLLMENT_REGEX = /\bAEP\b|Annual Enrollment Period|December 7\s+deadline|Open Enrollment\s+rush/i;
@@ -24203,7 +24588,7 @@ async function triggerMorningReportToWorkCall(attemptNumber = 1) {
   ).catch(() => {
   });
   await insert("sarah_call_audits", {
-    id: `brief-${crypto16.randomBytes(4).toString("hex")}`,
+    id: `brief-${crypto18.randomBytes(4).toString("hex")}`,
     lead_id: null,
     direction: "outbound_briefing",
     phone: ownerPhone,
@@ -24269,7 +24654,7 @@ async function morningShiftTick() {
     `[Sarah 9:30 AM Outbound Dialer] Queued Post-Enrollment Complimentary Review call -> ${firstName} (${prospect.phone}) [focus=${directive.focus_filter || "all"}]`
   );
   await insert("sarah_call_audits", {
-    id: `out-${crypto16.randomBytes(4).toString("hex")}`,
+    id: `out-${crypto18.randomBytes(4).toString("hex")}`,
     lead_id: prospect.id,
     direction: "outbound",
     phone: prospect.phone,

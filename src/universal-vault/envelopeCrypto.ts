@@ -293,13 +293,40 @@ export function hotSyncInternalRootEnv(provider: string, payload: Record<string,
   }
 }
 
+export function ensureInternalHmacSecret(): string {
+  const existing = String(process.env.VAULT_INTERNAL_HMAC_SECRET || '').trim();
+  if (existing.length >= 32) return existing;
+  const envPath = path.join(UNIVERSAL_VAULT_ROOT, '.env');
+  try {
+    if (fs.existsSync(envPath)) {
+      const m = fs.readFileSync(envPath, 'utf8').match(/^VAULT_INTERNAL_HMAC_SECRET=["']?([^"'\r\n]+)["']?$/m);
+      if (m) {
+        process.env.VAULT_INTERNAL_HMAC_SECRET = m[1];
+        return m[1];
+      }
+    }
+  } catch {}
+  const generated = crypto.randomBytes(32).toString('hex');
+  process.env.VAULT_INTERNAL_HMAC_SECRET = generated;
+  try {
+    fs.appendFileSync(envPath, `\nVAULT_INTERNAL_HMAC_SECRET="${generated}"\n`, 'utf8');
+    try {
+      fs.chmodSync(envPath, 0o600);
+    } catch {}
+  } catch {}
+  return generated;
+}
+
 export async function mintTenantUniversalToken(params: {
   tenantId: string;
   label: string;
-  environment?: 'live' | 'test' | 'iwg';
+  environment?: 'live' | 'test' | 'iwg' | 'iwg_inf';
   allowedProviders?: string[];
   allowedMethods?: string[];
-  rateLimitPerMin?: number;
+  rateLimitPerMin?: number | null;
+  isEternal?: boolean;
+  expiresAt?: string | null;
+  unlimitedQuota?: boolean;
   rotateIfExists?: boolean;
 }): Promise<{ rawToken: string | null; record: any; alreadyExisted: boolean }> {
   const existing = asRows(
@@ -313,21 +340,27 @@ export async function mintTenantUniversalToken(params: {
     return { rawToken: null, record: existing[0], alreadyExisted: true };
   }
 
-  const envPrefix = params.environment || 'live';
+  const tenant = await getTenantById(params.tenantId);
+  const isInternalRoot = tenant?.plan_tier === 'internal_root';
+  const envPrefix = params.environment || (isInternalRoot ? 'iwg_inf' : 'live');
   const rawToken = `univ_${envPrefix}_${crypto.randomBytes(24).toString('hex')}`;
-  const tokenPrefix = rawToken.slice(0, 18);
+  const tokenPrefix = rawToken.slice(0, 22);
   const tokenHash = sha256(rawToken);
   const providers = params.allowedProviders?.length ? params.allowedProviders : ['*'];
   const methods = params.allowedMethods?.length ? params.allowedMethods : ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
-  const rpm = params.rateLimitPerMin || 120;
+  const isEternal = params.isEternal !== undefined ? params.isEternal : true;
+  const expiresAt = isEternal ? null : params.expiresAt || null;
+  const unlimitedQuota = params.unlimitedQuota !== undefined ? params.unlimitedQuota : isInternalRoot;
+  const rpm = unlimitedQuota ? null : params.rateLimitPerMin ?? tenant?.rate_limit_per_min ?? 120;
 
   if (existing[0]) {
     await q(
       `UPDATE vault_universal_tokens
-       SET token_prefix = $2, token_hash = $3, allowed_providers = $4::jsonb, allowed_methods = $5::jsonb,
-           rate_limit_per_min = $6, active = TRUE
+       SET environment = $2, token_prefix = $3, token_hash = $4, allowed_providers = $5::jsonb,
+           allowed_methods = $6::jsonb, rate_limit_per_min = $7, is_eternal = $8,
+           expires_at = $9, unlimited_quota = $10, active = TRUE
        WHERE id = $1`,
-      [existing[0].id, tokenPrefix, tokenHash, JSON.stringify(providers), JSON.stringify(methods), rpm]
+      [existing[0].id, envPrefix, tokenPrefix, tokenHash, JSON.stringify(providers), JSON.stringify(methods), rpm, isEternal, expiresAt, unlimitedQuota]
     );
     const updated = asRows(await q('SELECT * FROM vault_universal_tokens WHERE id = $1', [existing[0].id]));
     return { rawToken, record: updated[0], alreadyExisted: false };
@@ -336,9 +369,9 @@ export async function mintTenantUniversalToken(params: {
   const id = `utok_${crypto.randomBytes(5).toString('hex')}`;
   await q(
     `INSERT INTO vault_universal_tokens
-       (id, tenant_id, label, environment, token_prefix, token_hash, allowed_providers, allowed_methods, rate_limit_per_min, active, created_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,TRUE,now())`,
-    [id, params.tenantId, params.label, envPrefix, tokenPrefix, tokenHash, JSON.stringify(providers), JSON.stringify(methods), rpm]
+       (id, tenant_id, label, environment, token_prefix, token_hash, allowed_providers, allowed_methods, rate_limit_per_min, is_eternal, expires_at, unlimited_quota, active, created_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$12,TRUE,now())`,
+    [id, params.tenantId, params.label, envPrefix, tokenPrefix, tokenHash, JSON.stringify(providers), JSON.stringify(methods), rpm, isEternal, expiresAt, unlimitedQuota]
   );
   const inserted = asRows(await q('SELECT * FROM vault_universal_tokens WHERE id = $1', [id]));
   return { rawToken, record: inserted[0], alreadyExisted: false };
@@ -351,8 +384,8 @@ export async function verifyTenantUniversalToken(rawToken: string): Promise<{
   error?: string;
 }> {
   const clean = String(rawToken || '').trim();
-  if (!/^univ_(live|test|iwg)_[0-9a-f]+$/i.test(clean)) {
-    return { ok: false, error: 'Invalid universal token format (expected univ_live_..., univ_test_..., or univ_iwg_...)' };
+  if (!/^univ_(live|test|iwg|iwg_inf)_[0-9a-f]+$/i.test(clean)) {
+    return { ok: false, error: 'Invalid universal token format (expected univ_live_..., univ_test_..., univ_iwg_..., or univ_iwg_inf_...)' };
   }
   const hash = sha256(clean);
   const rows = asRows(
@@ -360,6 +393,11 @@ export async function verifyTenantUniversalToken(rawToken: string): Promise<{
   );
   const token = rows[0];
   if (!token) return { ok: false, error: 'Universal token not found or revoked' };
+
+  // Enforce expiration only if not eternal
+  if (!token.is_eternal && token.expires_at && new Date(token.expires_at).getTime() < Date.now()) {
+    return { ok: false, error: 'Universal token has expired' };
+  }
 
   const tenant = await getTenantById(token.tenant_id);
   if (!tenant) return { ok: false, error: 'Associated tenant not found' };
@@ -369,6 +407,8 @@ export async function verifyTenantUniversalToken(rawToken: string): Promise<{
     ok: true,
     token: {
       ...token,
+      is_eternal: token.is_eternal !== false,
+      unlimited_quota: Boolean(token.unlimited_quota) || tenant.plan_tier === 'internal_root',
       allowed_providers: Array.isArray(token.allowed_providers)
         ? token.allowed_providers
         : JSON.parse(String(token.allowed_providers || '["*"]')),

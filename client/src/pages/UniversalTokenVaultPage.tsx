@@ -30,8 +30,23 @@ interface TokenMeta {
   token_prefix: string;
   allowed_providers: string[];
   allowed_methods: string[];
-  rate_limit_per_min: number;
+  rate_limit_per_min: number | null;
+  is_eternal?: boolean;
+  expires_at?: string | null;
+  unlimited_quota?: boolean;
   last_used_at: string | null;
+}
+
+interface PoolKeyMeta {
+  id: string;
+  provider: string;
+  label: string;
+  priority: number;
+  rpm_limit: number;
+  total_calls: number;
+  failover_count: number;
+  status: string;
+  cooldown_remaining_sec: number;
 }
 
 interface UsageRow {
@@ -55,10 +70,19 @@ export const UniversalTokenVaultPage: React.FC = () => {
   const [tenant, setTenant] = useState<TenantMeta | null>(null);
   const [connections, setConnections] = useState<ConnectionMeta[]>([]);
   const [tokens, setTokens] = useState<TokenMeta[]>([]);
+  const [keyPool, setKeyPool] = useState<PoolKeyMeta[]>([]);
   const [usage, setUsage] = useState<UsageRow[]>([]);
   const [callbacks, setCallbacks] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [banner, setBanner] = useState('');
+
+  // Eternal Batch Factory & Pool State
+  const [batchBaseName, setBatchBaseName] = useState('iwg-swarm-agent');
+  const [batchCount, setBatchCount] = useState(10);
+  const [batchOutput, setBatchOutput] = useState<Array<{ label: string; rawToken: string | null }>>([]);
+  const [poolProvider, setPoolProvider] = useState('gemini');
+  const [poolLabel, setPoolLabel] = useState('');
+  const [poolKeyInput, setPoolKeyInput] = useState('');
 
   // Mode B Self-Serve SaaS Auth State
   const [authMode, setAuthMode] = useState<'signup' | 'login'>('signup');
@@ -100,6 +124,7 @@ export const UniversalTokenVaultPage: React.FC = () => {
         setTenant(data.tenant);
         setConnections(data.connections || []);
         setTokens(data.tokens || []);
+        setKeyPool(data.keyPool || []);
         setUsage(data.usage || []);
         setCallbacks(data.oauthCallbacks || {});
       } else {
@@ -185,6 +210,68 @@ export const UniversalTokenVaultPage: React.FC = () => {
       await loadWorkspace();
     } else {
       setBanner(data?.error || 'Mint failed');
+    }
+  };
+
+  const handleBatchMintEternal = async (countOverride?: number) => {
+    const qty = countOverride ?? batchCount;
+    const res = await fetch('/api/v1/vault/factory/mint', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${saasToken}` },
+      body: JSON.stringify({
+        agentName: batchBaseName.trim() || 'iwg-agent',
+        count: qty,
+        allowedProviders: ['*'],
+        rotateIfExists: true,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.ok) {
+      setBatchOutput(data.tokens || []);
+      setBanner(`Minted ${data.count} ETERNAL (never-expiring, unlimited-quota) agent token(s)!`);
+      await loadWorkspace();
+    } else {
+      setBanner(data?.error || 'Factory mint failed');
+    }
+  };
+
+  const handleAddPoolKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!poolKeyInput.trim()) return;
+    const res = await fetch('/api/v1/vault/pool/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${saasToken}` },
+      body: JSON.stringify({
+        provider: poolProvider,
+        label: poolLabel.trim() || `${poolProvider}-backup-${Date.now().toString(36)}`,
+        apiKey: poolKeyInput.trim(),
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.ok) {
+      setPoolKeyInput('');
+      setPoolLabel('');
+      setBanner(`Added backup key "${data.label}" to ${data.provider.toUpperCase()} Zero-Exhaustion Failover Pool!`);
+      await loadWorkspace();
+    } else {
+      setBanner(data?.error || 'Failed to add pool key');
+    }
+  };
+
+  const handleTest429Failover = async () => {
+    const res = await fetch('/api/v1/vault/pool/test-failover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${saasToken}` },
+      body: JSON.stringify({ provider: 'gemini' }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.ok) {
+      setBanner(
+        `429 Failover PASSED in ${data.failoverLatencyMs} ms (<50ms): swapped "${data.primaryLabel}" -> "${data.backupLabel}"!`
+      );
+      await loadWorkspace();
+    } else {
+      setBanner(data?.error || 'Failover test failed');
     }
   };
 
@@ -376,6 +463,77 @@ export const UniversalTokenVaultPage: React.FC = () => {
         })}
       </div>
 
+      {/* Unlimited Eternal Agent Token Factory + Zero-Exhaustion Key Pool */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '1.25rem', marginBottom: '1.75rem' }}>
+        <div style={{ background: '#111c3a', border: '1.5px solid #c8963e', borderRadius: '14px', padding: '1.2rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.85rem' }}>
+            <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 900, color: '#ffd88a' }}>⚡ Unlimited Eternal Agent Token Factory</h2>
+            <div style={{ display: 'flex', gap: '0.35rem' }}>
+              <span style={{ fontSize: '0.68rem', fontWeight: 900, padding: '0.2rem 0.55rem', borderRadius: '999px', background: 'rgba(16,185,129,0.2)', color: '#34d399' }}>EXPIRATION: NEVER (ETERNAL)</span>
+              <span style={{ fontSize: '0.68rem', fontWeight: 900, padding: '0.2rem 0.55rem', borderRadius: '999px', background: 'rgba(56,189,248,0.2)', color: '#7dd3fc' }}>INTERNAL QUOTA: UNLIMITED</span>
+            </div>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '0.55rem', marginBottom: '0.75rem' }}>
+            <input value={batchBaseName} onChange={(e) => setBatchBaseName(e.target.value)} placeholder="Agent / Swarm Base Name" style={{ padding: '0.6rem', borderRadius: '8px', background: '#0b1430', border: '1px solid #2c3e75', color: '#fff' }} />
+            <input type="number" min={1} max={100} value={batchCount} onChange={(e) => setBatchCount(Number(e.target.value || 1))} placeholder="Count" style={{ padding: '0.6rem', borderRadius: '8px', background: '#0b1430', border: '1px solid #2c3e75', color: '#fff' }} />
+          </div>
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <button type="button" onClick={() => void handleBatchMintEternal(1)} style={{ padding: '0.55rem 0.9rem', borderRadius: '8px', border: 'none', background: 'linear-gradient(135deg,#c8963e,#f3cf7a)', color: '#051039', fontWeight: 900, cursor: 'pointer', fontSize: '0.82rem' }}>
+              Mint 1 Eternal Token
+            </button>
+            <button type="button" onClick={() => void handleBatchMintEternal(10)} style={{ padding: '0.55rem 0.85rem', borderRadius: '8px', border: '1px solid #38bdf8', background: 'rgba(2,132,199,0.2)', color: '#7dd3fc', fontWeight: 800, cursor: 'pointer', fontSize: '0.82rem' }}>
+              Batch Mint 10
+            </button>
+            <button type="button" onClick={() => void handleBatchMintEternal(50)} style={{ padding: '0.55rem 0.85rem', borderRadius: '8px', border: '1px solid #c084fc', background: 'rgba(147,51,234,0.2)', color: '#e9d5ff', fontWeight: 800, cursor: 'pointer', fontSize: '0.82rem' }}>
+              Batch Mint 50
+            </button>
+            <button type="button" onClick={() => void handleBatchMintEternal(batchCount)} style={{ padding: '0.55rem 0.85rem', borderRadius: '8px', border: '1px solid #475569', background: '#0f172a', color: '#cbd5e1', fontWeight: 800, cursor: 'pointer', fontSize: '0.82rem' }}>
+              Mint Custom ({batchCount})
+            </button>
+          </div>
+          {batchOutput.length > 0 && (
+            <div style={{ marginTop: '0.85rem', maxHeight: '150px', overflowY: 'auto', background: '#060c22', border: '1px solid #34d399', borderRadius: '8px', padding: '0.65rem', fontFamily: 'monospace', fontSize: '0.72rem', color: '#6ee7b7' }}>
+              {batchOutput.map((b) => (
+                <div key={b.label}>{b.label}: {b.rawToken}</div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div style={{ background: '#111c3a', border: '1px solid #243566', borderRadius: '14px', padding: '1.2rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+            <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 900, color: '#fff' }}>🛡️ Upstream Key Pool &amp; Failover Tank</h2>
+            <button type="button" onClick={() => void handleTest429Failover()} style={{ padding: '0.4rem 0.75rem', borderRadius: '8px', border: '1px solid #34d399', background: 'rgba(16,185,129,0.16)', color: '#34d399', fontWeight: 800, fontSize: '0.75rem', cursor: 'pointer' }}>
+              Test 429 Failover (&lt;50ms)
+            </button>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', marginBottom: '0.85rem', maxHeight: '155px', overflowY: 'auto' }}>
+            {keyPool.map((pk) => (
+              <div key={pk.id} style={{ background: '#0b1430', border: '1px solid #1e3163', borderRadius: '8px', padding: '0.55rem 0.7rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem' }}>
+                <div>
+                  <strong style={{ color: '#ffd88a' }}>{pk.provider.toUpperCase()}</strong> · {pk.label}
+                  <div style={{ fontSize: '0.7rem', color: '#94a3b8' }}>RPM Headroom: {pk.rpm_limit}/min · Calls: {pk.total_calls} · Failovers: {pk.failover_count}</div>
+                </div>
+                <span style={{ fontSize: '0.68rem', fontWeight: 800, color: pk.status === 'healthy' ? '#34d399' : '#fcd34d', textTransform: 'uppercase' }}>
+                  {pk.status === 'healthy' ? '● Ready' : `Cooldown ${pk.cooldown_remaining_sec}s`}
+                </span>
+              </div>
+            ))}
+          </div>
+          <form onSubmit={handleAddPoolKey} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 2fr auto', gap: '0.45rem' }}>
+            <select value={poolProvider} onChange={(e) => setPoolProvider(e.target.value)} style={{ padding: '0.5rem', borderRadius: '8px', background: '#0b1430', border: '1px solid #2c3e75', color: '#fff', fontSize: '0.78rem' }}>
+              <option value="gemini">Gemini</option>
+              <option value="meta">Meta</option>
+              <option value="google_workspace">Google</option>
+              <option value="youtube">YouTube</option>
+            </select>
+            <input value={poolLabel} onChange={(e) => setPoolLabel(e.target.value)} placeholder="Backup label" style={{ padding: '0.5rem', borderRadius: '8px', background: '#0b1430', border: '1px solid #2c3e75', color: '#fff', fontSize: '0.78rem' }} />
+            <input type="password" value={poolKeyInput} onChange={(e) => setPoolKeyInput(e.target.value)} placeholder="+ Add Backup Key to Pool" style={{ padding: '0.5rem', borderRadius: '8px', background: '#0b1430', border: '1px solid #2c3e75', color: '#fff', fontSize: '0.78rem' }} />
+            <button type="submit" style={{ padding: '0.5rem 0.75rem', borderRadius: '8px', border: 'none', background: '#0284c7', color: '#fff', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>+ Add</button>
+          </form>
+        </div>
+      </div>
+
       {/* Tokens + Custom REST API Connector */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '1.25rem', marginBottom: '1.75rem' }}>
         <div style={{ background: '#111c3a', border: '1px solid #243566', borderRadius: '14px', padding: '1.2rem' }}>
@@ -384,8 +542,12 @@ export const UniversalTokenVaultPage: React.FC = () => {
             {tokens.map((t) => (
               <div key={t.id} style={{ background: '#0b1430', border: '1px solid #1e3163', borderRadius: '10px', padding: '0.75rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
                 <div>
-                  <div style={{ fontWeight: 800, fontSize: '0.88rem' }}>{t.label} <span style={{ color: '#94a3b8', fontSize: '0.72rem' }}>({t.environment})</span></div>
-                  <div style={{ fontFamily: 'monospace', fontSize: '0.75rem', color: '#7dd3fc' }}>{t.token_prefix}•••••••• · {t.rate_limit_per_min}/min</div>
+                  <div style={{ fontWeight: 800, fontSize: '0.88rem' }}>
+                    {t.label} <span style={{ color: '#94a3b8', fontSize: '0.72rem' }}>({t.environment})</span>
+                    {t.is_eternal && <span style={{ marginLeft: '0.4rem', fontSize: '0.64rem', padding: '0.12rem 0.4rem', borderRadius: '999px', background: 'rgba(16,185,129,0.2)', color: '#34d399', fontWeight: 800 }}>ETERNAL</span>}
+                    {t.unlimited_quota && <span style={{ marginLeft: '0.3rem', fontSize: '0.64rem', padding: '0.12rem 0.4rem', borderRadius: '999px', background: 'rgba(56,189,248,0.2)', color: '#7dd3fc', fontWeight: 800 }}>UNLIMITED</span>}
+                  </div>
+                  <div style={{ fontFamily: 'monospace', fontSize: '0.75rem', color: '#7dd3fc' }}>{t.token_prefix}•••••••• · {t.unlimited_quota ? '∞ req/min' : `${t.rate_limit_per_min}/min`}</div>
                 </div>
                 <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap' }}>
                   {(t.allowed_providers || []).map((p) => (

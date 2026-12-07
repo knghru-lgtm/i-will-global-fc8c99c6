@@ -5,6 +5,7 @@
 
 import { Router } from 'express';
 import type { Request, Response } from 'express';
+import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import { config } from '../config.ts';
@@ -12,10 +13,16 @@ import { q } from '../db/index.ts';
 import {
   PLAN_QUOTAS,
   asRows,
+  ensureInternalHmacSecret,
   getTenantById,
   upsertTenantConnection,
   mintTenantUniversalToken,
 } from '../../../src/universal-vault/envelopeCrypto.ts';
+import {
+  addKeyToUpstreamPool,
+  listUpstreamKeyPool,
+  runLive429FailoverTest,
+} from '../../../src/universal-vault/keyPool.ts';
 import {
   createTenantWorkspace,
   bootstrapInternalRootTenant,
@@ -155,15 +162,20 @@ universalVaultV1Router.get('/overview', async (req: Request, res: Response) => {
 
   const tokens = asRows(
     await q(
-      `SELECT id, label, environment, token_prefix, allowed_providers, allowed_methods, rate_limit_per_min, active, last_used_at, created_at
+      `SELECT id, label, environment, token_prefix, allowed_providers, allowed_methods, rate_limit_per_min,
+              is_eternal, expires_at, unlimited_quota, active, last_used_at, created_at
        FROM vault_universal_tokens WHERE tenant_id = $1 ORDER BY created_at DESC`,
       [tenant.id]
     ).catch(() => [])
   ).map((t: any) => ({
     ...t,
+    is_eternal: t.is_eternal !== false,
+    unlimited_quota: Boolean(t.unlimited_quota) || tenant.plan_tier === 'internal_root',
     allowed_providers: Array.isArray(t.allowed_providers) ? t.allowed_providers : JSON.parse(String(t.allowed_providers || '["*"]')),
     allowed_methods: Array.isArray(t.allowed_methods) ? t.allowed_methods : JSON.parse(String(t.allowed_methods || '["GET","POST"]')),
   }));
+
+  const keyPool = await listUpstreamKeyPool(tenant.id);
 
   const usage = asRows(
     await q(
@@ -193,6 +205,7 @@ universalVaultV1Router.get('/overview', async (req: Request, res: Response) => {
     },
     connections,
     tokens,
+    keyPool,
     usage,
     oauthCallbacks: V1_OAUTH_CALLBACKS,
     plans: PLAN_QUOTAS,
@@ -256,6 +269,136 @@ universalVaultV1Router.post('/tokens/mint', async (req: Request, res: Response) 
   });
 
   return res.status(201).json({ ok: true, ...minted });
+});
+
+// ============================================================================
+// UNLIMITED ETERNAL AGENT TOKEN FACTORY & ZERO-TOUCH AUTO-PROVISIONING
+// ============================================================================
+universalVaultV1Router.post('/factory/mint', async (req: Request, res: Response) => {
+  const ctx = await resolveAuthenticatedTenantId(req);
+  if (!ctx) return res.status(401).json({ ok: false, error: 'Unauthorized workspace session' });
+
+  const tenant = await getTenantById(ctx.tenantId);
+  const isInternal = tenant?.plan_tier === 'internal_root';
+  const count = Math.min(100, Math.max(1, Number(req.body?.count || 1)));
+  const baseLabel = String(req.body?.agentName || req.body?.label || 'iwg-agent').trim();
+  const allowedProviders = Array.isArray(req.body?.allowedProviders) && req.body.allowedProviders.length > 0
+    ? req.body.allowedProviders.map(String)
+    : ['*'];
+
+  const mintedList: Array<{ label: string; rawToken: string | null; tokenPrefix: string; isEternal: boolean; expiresAt: null; unlimitedQuota: boolean }> = [];
+
+  for (let i = 0; i < count; i++) {
+    const label = count === 1 ? baseLabel : `${baseLabel}-${String(i + 1).padStart(2, '0')}`;
+    const m = await mintTenantUniversalToken({
+      tenantId: ctx.tenantId,
+      label,
+      environment: isInternal ? 'iwg_inf' : 'live',
+      allowedProviders,
+      allowedMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+      rateLimitPerMin: isInternal ? null : tenant?.rate_limit_per_min || 120,
+      isEternal: true,
+      expiresAt: null,
+      unlimitedQuota: isInternal,
+      rotateIfExists: Boolean(req.body?.rotateIfExists ?? true),
+    });
+    mintedList.push({
+      label,
+      rawToken: m.rawToken,
+      tokenPrefix: m.record.token_prefix,
+      isEternal: Boolean(m.record.is_eternal),
+      expiresAt: null,
+      unlimitedQuota: Boolean(m.record.unlimited_quota),
+    });
+  }
+
+  return res.status(201).json({ ok: true, count: mintedList.length, tokens: mintedList });
+});
+
+/**
+ * Zero-Touch Auto-Provisioning (`POST /api/v1/vault/factory/register-agent`)
+ * Bound strictly to loopback (127.0.0.1 / ::1) + HMAC-SHA256 (`x-iwg-internal-hmac`).
+ */
+universalVaultV1Router.post('/factory/register-agent', async (req: Request, res: Response) => {
+  const remoteIp = String(req.ip || req.socket.remoteAddress || '');
+  const isLoopback = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
+  if (!isLoopback) {
+    return res.status(403).json({ ok: false, error: 'register-agent is restricted to localhost (127.0.0.1)' });
+  }
+
+  const agentName = String(req.body?.agent_name || req.body?.agentName || '').trim();
+  if (!agentName) return res.status(400).json({ ok: false, error: 'agent_name is required' });
+
+  const secret = ensureInternalHmacSecret();
+  const providedHmac = String(req.headers['x-iwg-internal-hmac'] || '').trim();
+  const expectedHmac = crypto.createHmac('sha256', secret).update(agentName).digest('hex');
+  if (!providedHmac || providedHmac.length !== expectedHmac.length || !crypto.timingSafeEqual(Buffer.from(providedHmac), Buffer.from(expectedHmac))) {
+    return res.status(401).json({ ok: false, error: 'Invalid x-iwg-internal-hmac signature' });
+  }
+
+  await bootstrapInternalRootTenant(false);
+  const minted = await mintTenantUniversalToken({
+    tenantId: 'tenant_0_iwg_internal',
+    label: agentName,
+    environment: 'iwg_inf',
+    allowedProviders: ['*'],
+    allowedMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+    rateLimitPerMin: null,
+    isEternal: true,
+    expiresAt: null,
+    unlimitedQuota: true,
+    rotateIfExists: Boolean(req.body?.rotateIfExists ?? true),
+  });
+
+  return res.status(201).json({
+    ok: true,
+    agent_name: agentName,
+    token: minted.rawToken,
+    token_prefix: minted.record.token_prefix,
+    is_eternal: true,
+    expires_at: null,
+    unlimited_quota: true,
+  });
+});
+
+// ============================================================================
+// ZERO-EXHAUSTION UPSTREAM KEY POOL & LIVE 429 FAILOVER ENDPOINTS
+// ============================================================================
+universalVaultV1Router.get('/pool', async (req: Request, res: Response) => {
+  const ctx = await resolveAuthenticatedTenantId(req);
+  if (!ctx) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  const pool = await listUpstreamKeyPool(ctx.tenantId);
+  return res.json({ ok: true, pool });
+});
+
+universalVaultV1Router.post('/pool/add', async (req: Request, res: Response) => {
+  const ctx = await resolveAuthenticatedTenantId(req);
+  if (!ctx) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  const provider = String(req.body?.provider || 'gemini').trim().toLowerCase();
+  const label = String(req.body?.label || `${provider}-backup-${Date.now().toString(36)}`).trim();
+  const rawKey = String(req.body?.apiKey || req.body?.rawKey || '').trim();
+  if (!rawKey) return res.status(400).json({ ok: false, error: 'apiKey is required' });
+  const added = await addKeyToUpstreamPool({
+    tenantId: ctx.tenantId,
+    provider,
+    label,
+    rawKey,
+    priority: Number(req.body?.priority || 20),
+    rpmLimit: Number(req.body?.rpmLimit || 120),
+  });
+  return res.status(201).json({ ok: true, ...added });
+});
+
+universalVaultV1Router.post('/pool/test-failover', async (req: Request, res: Response) => {
+  const ctx = await resolveAuthenticatedTenantId(req);
+  if (!ctx) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  try {
+    const provider = String(req.body?.provider || 'gemini');
+    const result = await runLive429FailoverTest(ctx.tenantId, provider);
+    return res.json(result);
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
 });
 
 universalVaultV1Router.post('/bootstrap-iwg', async (req: Request, res: Response) => {

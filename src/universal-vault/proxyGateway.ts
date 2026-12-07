@@ -17,6 +17,11 @@ import {
   verifyTenantUniversalToken,
   getDecryptedTenantConnection,
 } from './envelopeCrypto.ts';
+import {
+  getHealthyPoolKeys,
+  markPoolKeyCooldown,
+  recordPoolKeySuccess,
+} from './keyPool.ts';
 import { refreshTenantOAuthConnection, runTenantScopeDoctor } from './refresherWorker.ts';
 
 const GRAPH_FB = 'https://graph.facebook.com/v21.0';
@@ -140,18 +145,21 @@ export async function executeUniversalProxy(opts: {
     return { status: 403, data: { ok: false, error: `HTTP method "${method}" is not allowed for this token` } };
   }
 
-  // 3. Sliding-window per-minute rate limit & monthly quota
-  const rpm = Math.min(Number(token.rate_limit_per_min || 120), Number(tenant.rate_limit_per_min || 120));
-  const rl = checkRateLimit(token.id, rpm);
-  if (!rl.ok) {
-    return { status: 429, data: { ok: false, error: `Rate limit exceeded (${rpm} req/min)` } };
-  }
-  const quota = await checkMonthlyQuota(tenant);
-  if (!quota.ok) {
-    return {
-      status: 402,
-      data: { ok: false, error: `Monthly plan quota exceeded (${quota.used}/${quota.limit}). Upgrade plan tier.` },
-    };
+  // 3. Sliding-window per-minute rate limit & monthly quota (bypassed for unlimited_quota / eternal internal_root agents)
+  const isUnlimited = Boolean(token.unlimited_quota) || tenant.plan_tier === 'internal_root';
+  if (!isUnlimited) {
+    const rpm = Math.min(Number(token.rate_limit_per_min || 120), Number(tenant.rate_limit_per_min || 120));
+    const rl = checkRateLimit(token.id, rpm);
+    if (!rl.ok) {
+      return { status: 429, data: { ok: false, error: `Rate limit exceeded (${rpm} req/min)` } };
+    }
+    const quota = await checkMonthlyQuota(tenant);
+    if (!quota.ok) {
+      return {
+        status: 402,
+        data: { ok: false, error: `Monthly plan quota exceeded (${quota.used}/${quota.limit}). Upgrade plan tier.` },
+      };
+    }
   }
 
   // 4. Decrypt ONLY this tenant's connection using its wrapped DEK
@@ -163,19 +171,19 @@ export async function executeUniversalProxy(opts: {
     };
   }
 
-  const doUpstreamCall = async (connection: NonNullable<typeof conn>) => {
+  const doUpstreamCall = async (connection: NonNullable<typeof conn>, overrideKey?: string) => {
     const cleanSub = String(opts.subPath || '').replace(/^\/+/, '');
     const qs = opts.queryString ? (opts.queryString.startsWith('?') ? opts.queryString : `?${opts.queryString}`) : '';
     const headers: Record<string, string> = { Accept: 'application/json' };
     let targetUrl = '';
 
     if (connection.provider === 'meta' || connection.provider === 'instagram') {
-      const accessToken = String(connection.secret.access_token || '');
+      const accessToken = overrideKey || String(connection.secret.access_token || '');
       if (!accessToken) return { missingAuth: true, status: 401, data: { ok: false, error: 'Meta token missing' } };
       const sep = qs ? '&' : '?';
       targetUrl = `${GRAPH_FB}/${cleanSub}${qs}${sep}access_token=${encodeURIComponent(accessToken)}`;
     } else if (connection.provider === 'google_workspace' || connection.provider === 'youtube') {
-      const accessToken = String(connection.secret.access_token || '');
+      const accessToken = overrideKey || String(connection.secret.access_token || '');
       if (!accessToken) {
         return { missingAuth: true, status: 401, data: { ok: false, error: `${connection.provider} OAuth not authorized yet` } };
       }
@@ -187,7 +195,7 @@ export async function executeUniversalProxy(opts: {
       const base = String(connection.base_url || '').replace(/\/+$/, '');
       if (!base) return { missingAuth: false, status: 400, data: { ok: false, error: 'Connection missing base_url' } };
       targetUrl = cleanSub ? `${base}/${cleanSub}${qs}` : `${base}${qs}`;
-      const apiKey = String(connection.secret.api_key || connection.secret.access_token || '');
+      const apiKey = overrideKey || String(connection.secret.api_key || connection.secret.access_token || '');
       const queryParam = String(connection.secret.query_param || '');
       const headerName = String(connection.secret.header_name || 'Authorization');
       if (apiKey) {
@@ -213,7 +221,26 @@ export async function executeUniversalProxy(opts: {
     return { missingAuth: false, status: res.status, data };
   };
 
-  let result = await doUpstreamCall(conn);
+  // Sub-50ms Multi-Key Pool Auto-Failover on HTTP 429 / 403 / 503
+  const poolKeys = await getHealthyPoolKeys(tenant.id, opts.provider);
+  let result: { missingAuth: boolean; status: number; data: any };
+
+  if (poolKeys.length > 0) {
+    result = { missingAuth: false, status: 503, data: { ok: false, error: 'All pooled keys exhausted' } };
+    for (const pk of poolKeys) {
+      result = await doUpstreamCall(conn, pk.secretKey);
+      if (result.status === 429 || result.status === 403 || result.status === 503) {
+        markPoolKeyCooldown(tenant.id, opts.provider, pk.id, 60_000);
+        continue;
+      }
+      if (result.status < 400) {
+        recordPoolKeySuccess(tenant.id, opts.provider, pk.id);
+      }
+      break;
+    }
+  } else {
+    result = await doUpstreamCall(conn);
+  }
 
   // 5. Transparent Inline 401 Refresh-and-Retry once if refresh_token exists
   if (result.status === 401 && conn.secret.refresh_token) {

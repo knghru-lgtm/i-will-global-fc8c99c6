@@ -10,11 +10,13 @@ import {
   PLAN_QUOTAS,
   asRows,
   ensureMasterKekHex,
+  ensureInternalHmacSecret,
   generateWrappedTenantDek,
   getTenantBySlug,
   upsertTenantConnection,
   mintTenantUniversalToken,
 } from './envelopeCrypto.ts';
+import { seedDefaultUpstreamKeyPool } from './keyPool.ts';
 
 export const INTERNAL_ROOT_SLUG = 'iwg-internal';
 
@@ -202,25 +204,41 @@ export async function bootstrapInternalRootTenant(rotateMasterToken = false): Pr
   });
   seededConnections.push('youtube');
 
-  // Mint dedicated internal universal tokens
+  // Seed zero-exhaustion upstream key pool & internal HMAC secret
+  ensureInternalHmacSecret();
+  await seedDefaultUpstreamKeyPool(tenantId).catch(() => {});
+
+  // Auto-mint permanent eternal (`univ_iwg_inf_...`) unthrottled tokens for all 7 active IWG agents
   const specs = [
-    { label: 'sarah-server', allowedProviders: ['gemini', 'google_workspace', 'meta'], rotate: false },
-    { label: 'erica-server', allowedProviders: ['gemini', 'google_workspace'], rotate: false },
-    { label: 'iwg-social-scheduler', allowedProviders: ['meta', 'instagram', 'gemini', 'youtube'], rotate: false },
-    { label: 'iwg-master-admin', allowedProviders: ['*'], rotate: rotateMasterToken },
+    { label: 'sarah-voice-480', allowedProviders: ['*'], rotate: rotateMasterToken },
+    { label: 'erica-voice-602', allowedProviders: ['*'], rotate: rotateMasterToken },
+    { label: 'iwg-overlord', allowedProviders: ['*'], rotate: rotateMasterToken },
+    { label: 'iwg-social-scheduler', allowedProviders: ['*'], rotate: rotateMasterToken },
+    { label: 'iwg-lead-harvester', allowedProviders: ['*'], rotate: rotateMasterToken },
+    { label: 'iwg-crm-mobile', allowedProviders: ['*'], rotate: rotateMasterToken },
+    { label: 'antigravity-master', allowedProviders: ['*'], rotate: rotateMasterToken },
   ];
 
-  const tokens: Array<{ label: string; tokenPrefix: string; rawToken: string | null }> = [];
+  const tokens: Array<{ label: string; tokenPrefix: string; rawToken: string | null; isEternal: boolean; unlimitedQuota: boolean }> = [];
   for (const s of specs) {
     const res = await mintTenantUniversalToken({
       tenantId,
       label: s.label,
-      environment: 'iwg',
+      environment: 'iwg_inf',
       allowedProviders: s.allowedProviders,
-      rateLimitPerMin: 10_000,
+      rateLimitPerMin: null,
+      isEternal: true,
+      expiresAt: null,
+      unlimitedQuota: true,
       rotateIfExists: s.rotate,
     });
-    tokens.push({ label: s.label, tokenPrefix: res.record.token_prefix, rawToken: res.rawToken });
+    tokens.push({
+      label: s.label,
+      tokenPrefix: res.record.token_prefix,
+      rawToken: res.rawToken,
+      isEternal: Boolean(res.record.is_eternal),
+      unlimitedQuota: Boolean(res.record.unlimited_quota),
+    });
   }
 
   return { tenantId, slug: INTERNAL_ROOT_SLUG, seededConnections, tokens };

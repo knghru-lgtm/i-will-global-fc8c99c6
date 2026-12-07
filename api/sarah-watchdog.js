@@ -1093,6 +1093,11 @@ async function getDb() {
       try {
         await a.exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS google_meet_url TEXT;`);
         await a.exec(`ALTER TABLE settings ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT now();`);
+        await a.exec(`ALTER TABLE vault_universal_tokens ADD COLUMN IF NOT EXISTS is_eternal BOOLEAN NOT NULL DEFAULT TRUE;`);
+        await a.exec(`ALTER TABLE vault_universal_tokens ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ DEFAULT NULL;`);
+        await a.exec(`ALTER TABLE vault_universal_tokens ADD COLUMN IF NOT EXISTS unlimited_quota BOOLEAN NOT NULL DEFAULT TRUE;`);
+        await a.exec(`ALTER TABLE vault_universal_tokens ALTER COLUMN rate_limit_per_min DROP NOT NULL;`);
+        await a.exec(`ALTER TABLE vault_universal_tokens DROP CONSTRAINT IF EXISTS vault_universal_tokens_environment_check;`);
       } catch {
       }
       adapter = a;
