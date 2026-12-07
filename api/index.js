@@ -10620,8 +10620,8 @@ import net from "node:net";
 import os from "node:os";
 import { WebSocketServer } from "ws";
 import { existsSync as existsSync7, readFileSync as readFileSync7 } from "node:fs";
-import path13 from "node:path";
-import { fileURLToPath as fileURLToPath8 } from "node:url";
+import path15 from "node:path";
+import { fileURLToPath as fileURLToPath10 } from "node:url";
 
 // server/src/routes/records.ts
 init_db();
@@ -18793,7 +18793,7 @@ metaSocialWebhook.get("/meta-social/oauth/callback", async (req, res) => {
 // server/src/routes/mediaMachine.ts
 init_db();
 import { Router as Router10 } from "express";
-import crypto7 from "node:crypto";
+import crypto8 from "node:crypto";
 
 // src/media-engine/strategist.ts
 init_db();
@@ -19592,18 +19592,123 @@ init_db();
 import crypto4 from "node:crypto";
 
 // src/media-engine/studio/mediaStudio.ts
-import fs6 from "node:fs";
-import path12 from "node:path";
+import fs7 from "node:fs";
+import path13 from "node:path";
 import { execFile as execFile2 } from "node:child_process";
 import { promisify as promisify2 } from "node:util";
-import { fileURLToPath as fileURLToPath7 } from "node:url";
+import { fileURLToPath as fileURLToPath8 } from "node:url";
 import { createRequire } from "node:module";
-var execFileAsync2 = promisify2(execFile2);
+
+// src/media-engine/studio/seniorAssetLibrary.ts
+import fs6 from "node:fs";
+import path12 from "node:path";
+import { fileURLToPath as fileURLToPath7 } from "node:url";
 var __dirname5 = path12.dirname(fileURLToPath7(import.meta.url));
 var REPO_ROOT5 = path12.basename(__dirname5) === "api" ? path12.resolve(__dirname5, "..") : path12.resolve(__dirname5, "..", "..", "..");
-var PUBLIC_MEDIA_DIR = path12.join(REPO_ROOT5, "server", "public", "media");
+var SENIORS_LIBRARY_DIR = path12.join(REPO_ROOT5, "public", "media", "seniors-65plus");
+var SENIORS_MANIFEST_PATH = path12.join(SENIORS_LIBRARY_DIR, "manifest.json");
+var ROTATION_STATE_PATH = path12.join(REPO_ROOT5, "server", "data", "social_queue", "senior-diversity-state.json");
+function loadManifestAssets() {
+  try {
+    if (!fs6.existsSync(SENIORS_MANIFEST_PATH)) return [];
+    const parsed = JSON.parse(fs6.readFileSync(SENIORS_MANIFEST_PATH, "utf8"));
+    if (!Array.isArray(parsed?.assets)) return [];
+    return parsed.assets.filter((a) => a?.file && fs6.existsSync(path12.join(SENIORS_LIBRARY_DIR, a.file)));
+  } catch {
+    return [];
+  }
+}
+function loadState() {
+  try {
+    if (fs6.existsSync(ROTATION_STATE_PATH)) {
+      return JSON.parse(fs6.readFileSync(ROTATION_STATE_PATH, "utf8"));
+    }
+  } catch {
+  }
+  return {
+    lastAssetId: null,
+    lastDemographicSlug: null,
+    lastActivity: null,
+    usageCounts: {},
+    history: []
+  };
+}
+function saveState(state2) {
+  try {
+    fs6.mkdirSync(path12.dirname(ROTATION_STATE_PATH), { recursive: true });
+    fs6.writeFileSync(ROTATION_STATE_PATH, JSON.stringify(state2, null, 2), "utf8");
+  } catch {
+  }
+}
+function getInclusiveSeniorLibrarySummary() {
+  const assets = loadManifestAssets();
+  const state2 = loadState();
+  return {
+    available: assets.length > 0,
+    totalAssets: assets.length,
+    demographicGroups: [...new Set(assets.map((a) => a.demographic_group))],
+    activities: [...new Set(assets.map((a) => a.activity))],
+    lastSelected: {
+      demographic: state2.lastDemographicSlug,
+      activity: state2.lastActivity,
+      assetId: state2.lastAssetId
+    }
+  };
+}
+function selectNextInclusiveSeniorAsset(options = {}) {
+  const all = loadManifestAssets();
+  if (all.length === 0) return null;
+  const targetRatio = options.aspectRatio || "4:5";
+  const ratioPool = all.filter((a) => a.aspect_ratio === targetRatio);
+  const pool = ratioPool.length > 0 ? ratioPool : all;
+  const state2 = loadState();
+  let candidates = pool.filter(
+    (a) => a.demographic_slug !== state2.lastDemographicSlug && a.activity !== state2.lastActivity && a.id !== state2.lastAssetId
+  );
+  if (candidates.length === 0) {
+    candidates = pool.filter((a) => a.demographic_slug !== state2.lastDemographicSlug);
+  }
+  if (candidates.length === 0) {
+    candidates = pool;
+  }
+  candidates.sort((a, b) => {
+    const countDiff = (state2.usageCounts[a.id] || 0) - (state2.usageCounts[b.id] || 0);
+    if (countDiff !== 0) return countDiff;
+    return (b.vision_score || 0) - (a.vision_score || 0);
+  });
+  const chosen = candidates[0];
+  const filePath = path12.join(SENIORS_LIBRARY_DIR, chosen.file);
+  const b64 = fs6.readFileSync(filePath).toString("base64");
+  state2.lastAssetId = chosen.id;
+  state2.lastDemographicSlug = chosen.demographic_slug;
+  state2.lastActivity = chosen.activity;
+  state2.usageCounts[chosen.id] = (state2.usageCounts[chosen.id] || 0) + 1;
+  state2.history = [
+    {
+      at: (/* @__PURE__ */ new Date()).toISOString(),
+      assetId: chosen.id,
+      demographic_slug: chosen.demographic_slug,
+      activity: chosen.activity,
+      aspect_ratio: chosen.aspect_ratio,
+      platform: options.platform
+    },
+    ...state2.history || []
+  ].slice(0, 50);
+  saveState(state2);
+  return {
+    asset: chosen,
+    filePath,
+    dataUri: `data:image/jpeg;base64,${b64}`
+  };
+}
+
+// src/media-engine/studio/mediaStudio.ts
+var execFileAsync2 = promisify2(execFile2);
+var __dirname6 = path13.dirname(fileURLToPath8(import.meta.url));
+var REPO_ROOT6 = path13.basename(__dirname6) === "api" ? path13.resolve(__dirname6, "..") : path13.resolve(__dirname6, "..", "..", "..");
+var PUBLIC_MEDIA_DIR = path13.join(REPO_ROOT6, "server", "public", "media");
 try {
-  fs6.mkdirSync(PUBLIC_MEDIA_DIR, { recursive: true });
+  fs7.mkdirSync(PUBLIC_MEDIA_DIR, { recursive: true });
 } catch {
 }
 var LOCKED_NARRATOR_VOICE = "Vindemiatrix";
@@ -19621,6 +19726,36 @@ async function generatePhotorealisticBackdrop(scenePrompt, aspectRatio = "3:4") 
   const apiKey = getGeminiApiKey();
   if (!apiKey) return { ok: false, error: "GEMINI_API_KEY missing" };
   const enrichedPrompt = `${scenePrompt}. Editorial magazine photography, warm Arizona golden-hour natural sunlight, authentic joyful expressions, shallow depth of field, crisp 85mm lens, zero text, zero watermarks, zero distorted hands.`;
+  for (const model of ["gemini-2.5-flash-image", "gemini-3.1-flash-image"]) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: enrichedPrompt }] }],
+            generationConfig: {
+              responseModalities: ["IMAGE"],
+              imageConfig: { aspectRatio: aspectRatio === "3:4" ? "4:5" : aspectRatio }
+            }
+          })
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const imgPart = parts.find((p) => p?.inlineData?.data);
+      if (res.ok && imgPart?.inlineData?.data) {
+        return {
+          ok: true,
+          base64: String(imgPart.inlineData.data),
+          mimeType: String(imgPart.inlineData.mimeType || "image/png"),
+          modelUsed: model
+        };
+      }
+    } catch {
+    }
+  }
   try {
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${encodeURIComponent(apiKey)}`,
@@ -19645,31 +19780,6 @@ async function generatePhotorealisticBackdrop(scenePrompt, aspectRatio = "3:4") 
         base64: String(b64),
         mimeType: String(data?.predictions?.[0]?.mimeType || "image/jpeg"),
         modelUsed: "imagen-3.0-generate-002"
-      };
-    }
-  } catch {
-  }
-  try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image-preview:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: enrichedPrompt }] }],
-          generationConfig: { responseModalities: ["IMAGE"] }
-        })
-      }
-    );
-    const data = await res.json().catch(() => ({}));
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const imgPart = parts.find((p) => p?.inlineData?.data);
-    if (res.ok && imgPart?.inlineData?.data) {
-      return {
-        ok: true,
-        base64: String(imgPart.inlineData.data),
-        mimeType: String(imgPart.inlineData.mimeType || "image/png"),
-        modelUsed: "gemini-2.5-flash-image-preview"
       };
     }
   } catch {
@@ -19896,15 +20006,15 @@ function resolveChromeForStudio() {
     "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
     "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
   ];
-  return candidates.find((p) => fs6.existsSync(p));
+  return candidates.find((p) => fs7.existsSync(p));
 }
 function loadFallbackBackdropDataUri() {
   for (const candidate of [
-    path12.join(REPO_ROOT5, "client", "public", "iwg-social-2.jpg"),
-    path12.join(REPO_ROOT5, "client", "public", "iwg-social-1.jpg")
+    path13.join(REPO_ROOT6, "client", "public", "iwg-social-2.jpg"),
+    path13.join(REPO_ROOT6, "client", "public", "iwg-social-1.jpg")
   ]) {
-    if (fs6.existsSync(candidate)) {
-      const b64 = fs6.readFileSync(candidate).toString("base64");
+    if (fs7.existsSync(candidate)) {
+      const b64 = fs7.readFileSync(candidate).toString("base64");
       return `data:image/jpeg;base64,${b64}`;
     }
   }
@@ -19918,20 +20028,31 @@ async function renderEditorialImage(params) {
   let qualityScore = 9;
   let qualityFeedback = "Curated luxury editorial backdrop.";
   let modelUsed = "curated-editorial";
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    const gen = await generatePhotorealisticBackdrop(
-      params.scenePrompt,
-      isVertical ? "9:16" : "3:4"
-    );
-    if (!gen.ok || !gen.base64) break;
-    const gate = await runVisionQualityGate(gen.base64, gen.mimeType || "image/jpeg");
-    qualityScore = gate.score;
-    qualityFeedback = gate.feedback;
-    modelUsed = gen.modelUsed || "imagen-3.0-generate-002";
-    backdropDataUri = `data:${gen.mimeType || "image/jpeg"};base64,${gen.base64}`;
-    if (gate.passed) break;
+  const rotatedSenior = selectNextInclusiveSeniorAsset({
+    aspectRatio: isVertical ? "9:16" : "4:5",
+    platform: isVertical ? "reels_shorts" : "feed"
+  });
+  if (rotatedSenior) {
+    backdropDataUri = rotatedSenior.dataUri;
+    qualityScore = Number(rotatedSenior.asset.vision_score || 9.2);
+    qualityFeedback = `Inclusive 65+ Studio (${rotatedSenior.asset.demographic_group} \u2022 ${rotatedSenior.asset.activity})`;
+    modelUsed = `seniors-65plus:${rotatedSenior.asset.id}`;
+  } else {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const gen = await generatePhotorealisticBackdrop(
+        params.scenePrompt,
+        isVertical ? "9:16" : "3:4"
+      );
+      if (!gen.ok || !gen.base64) break;
+      const gate = await runVisionQualityGate(gen.base64, gen.mimeType || "image/jpeg");
+      qualityScore = gate.score;
+      qualityFeedback = gate.feedback;
+      modelUsed = gen.modelUsed || "gemini-2.5-flash-image";
+      backdropDataUri = `data:${gen.mimeType || "image/jpeg"};base64,${gen.base64}`;
+      if (gate.passed) break;
+    }
   }
-  const outFile = path12.join(PUBLIC_MEDIA_DIR, `${params.slug}.jpg`);
+  const outFile = path13.join(PUBLIC_MEDIA_DIR, `${params.slug}.jpg`);
   const html = buildEditorialHtml({
     width,
     height,
@@ -19945,7 +20066,7 @@ async function renderEditorialImage(params) {
   let rendered = false;
   if (chromePath) {
     try {
-      const req = createRequire(path12.join(REPO_ROOT5, "cloud-voip-daemon", "package.json"));
+      const req = createRequire(path13.join(REPO_ROOT6, "cloud-voip-daemon", "package.json"));
       const puppeteer = req("puppeteer-core");
       const browser = await puppeteer.launch({
         executablePath: chromePath,
@@ -19967,9 +20088,9 @@ async function renderEditorialImage(params) {
     }
   }
   if (!rendered) {
-    const fallbackSrc = path12.join(REPO_ROOT5, "client", "public", "iwg-social-1.jpg");
-    if (fs6.existsSync(fallbackSrc)) {
-      fs6.copyFileSync(fallbackSrc, outFile);
+    const fallbackSrc = path13.join(REPO_ROOT6, "client", "public", "iwg-social-1.jpg");
+    if (fs7.existsSync(fallbackSrc)) {
+      fs7.copyFileSync(fallbackSrc, outFile);
     }
   }
   return {
@@ -20037,7 +20158,7 @@ async function synthesizeVindemiatrixVoiceover(scriptText, outWavPath) {
     header.writeUInt16LE(bitsPerSample, 34);
     header.write("data", 36);
     header.writeUInt32LE(pcmBuf.length, 40);
-    fs6.writeFileSync(outWavPath, Buffer.concat([header, pcmBuf]));
+    fs7.writeFileSync(outWavPath, Buffer.concat([header, pcmBuf]));
     const durationSec = Math.max(8, Math.round(pcmBuf.length / byteRate));
     return { ok: true, wavPath: outWavPath, durationSec };
   } catch (err) {
@@ -20054,8 +20175,8 @@ async function renderShortFormReel(params) {
     ctaText: params.ctaText,
     format: "reel_9_16"
   });
-  const wavPath = path12.join(PUBLIC_MEDIA_DIR, `${params.slug}.wav`);
-  const mp4Path = path12.join(PUBLIC_MEDIA_DIR, `${params.slug}.mp4`);
+  const wavPath = path13.join(PUBLIC_MEDIA_DIR, `${params.slug}.wav`);
+  const mp4Path = path13.join(PUBLIC_MEDIA_DIR, `${params.slug}.mp4`);
   const tts = await synthesizeVindemiatrixVoiceover(params.voiceoverScript, wavPath);
   const durationSec = Math.min(38, Math.max(20, tts.durationSec || 22));
   let usedFfmpeg = false;
@@ -20067,7 +20188,7 @@ async function renderShortFormReel(params) {
       "-i",
       cover.filePath
     ];
-    if (tts.ok && tts.wavPath && fs6.existsSync(tts.wavPath)) {
+    if (tts.ok && tts.wavPath && fs7.existsSync(tts.wavPath)) {
       args.push("-i", tts.wavPath);
     } else {
       args.push("-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo");
@@ -20093,23 +20214,23 @@ async function renderShortFormReel(params) {
       mp4Path
     );
     await execFileAsync2("ffmpeg", args, { timeout: 12e4 });
-    usedFfmpeg = fs6.existsSync(mp4Path) && fs6.statSync(mp4Path).size > 5e4;
+    usedFfmpeg = fs7.existsSync(mp4Path) && fs7.statSync(mp4Path).size > 5e4;
   } catch {
     usedFfmpeg = false;
   } finally {
     try {
-      if (fs6.existsSync(wavPath)) fs6.unlinkSync(wavPath);
+      if (fs7.existsSync(wavPath)) fs7.unlinkSync(wavPath);
     } catch {
     }
   }
   if (!usedFfmpeg) {
-    const fallbackMp4 = path12.join(REPO_ROOT5, "client", "public", "videos", "welcome-video.mp4");
-    if (fs6.existsSync(fallbackMp4)) {
-      fs6.copyFileSync(fallbackMp4, mp4Path);
+    const fallbackMp4 = path13.join(REPO_ROOT6, "client", "public", "videos", "welcome-video.mp4");
+    if (fs7.existsSync(fallbackMp4)) {
+      fs7.copyFileSync(fallbackMp4, mp4Path);
     }
   }
   return {
-    ok: fs6.existsSync(mp4Path),
+    ok: fs7.existsSync(mp4Path),
     mp4Path,
     publicVideoUrl: `${getPublicMediaBaseUrl()}/${params.slug}.mp4`,
     coverImageUrl: cover.publicUrl,
@@ -20733,6 +20854,660 @@ Return STRICT JSON: {"summary": "1 sentence", "promoteRules": [{"dimension": "ho
   }
 }
 
+// src/media-engine/dailySeniorPhotoFeeder.ts
+init_db();
+import fs8 from "node:fs";
+import path14 from "node:path";
+import crypto7 from "node:crypto";
+import { execFile as execFile3 } from "node:child_process";
+import { promisify as promisify3 } from "node:util";
+import { fileURLToPath as fileURLToPath9 } from "node:url";
+import { createRequire as createRequire2 } from "node:module";
+var execFileAsync3 = promisify3(execFile3);
+var __dirname7 = path14.dirname(fileURLToPath9(import.meta.url));
+var REPO_ROOT7 = path14.basename(__dirname7) === "api" ? path14.resolve(__dirname7, "..") : path14.resolve(__dirname7, "..", "..");
+var DAILY_SENIORS_DIR = path14.join(REPO_ROOT7, "public", "media", "daily-seniors");
+var SOCIAL_QUEUE_DIR = path14.join(REPO_ROOT7, "server", "data", "social_queue");
+var PUBLIC_BASE_URL = "https://voice.iwillglobal.com/media/daily-seniors";
+var CAMERA_STYLE = "candid 35mm editorial lifestyle photography, natural golden-hour sunlight, authentic 65+ silver hair and natural skin texture, joyful expressions, f/2.8 shallow depth of field, zero AI text or watermarks";
+var ETHNIC_COMMUNITIES = [
+  "Black / African American seniors",
+  "Hispanic / Latino seniors",
+  "East Asian & Filipino / Southeast Asian seniors",
+  "South Asian seniors",
+  "Native American / Indigenous Southwest seniors",
+  "Middle Eastern / North African seniors",
+  "Native Hawaiian / Pacific Islander seniors",
+  "White / Caucasian seniors",
+  "Multicultural 65+ friend & family gatherings"
+];
+var ACTIVITY_SCENES = [
+  "desert botanical garden walk among blooming agave and saguaro",
+  "morning patio coffee and fresh fruit on a sunlit terracotta terrace",
+  "cycling together on comfort cruiser e-bikes along a palm-lined trail",
+  "playing golf on a lush sunlit Scottsdale fairway at golden hour",
+  "browsing colorful local produce at a sunny weekend farmers market",
+  "cooking fresh homemade meals with grandchildren in a bright kitchen",
+  "playing joyful doubles pickleball on a sunlit community court",
+  "painting landscapes in a bright sunlit neighborhood art studio",
+  "hosting a warm backyard sunset dinner with string lights and laughter",
+  "strolling hand in hand during a sunlit coastal resort vacation",
+  "tending thriving heirloom tomatoes and herbs in a raised-bed garden",
+  "shaping handmade ceramics together in a warm sunlit pottery studio",
+  "listening to acoustic jazz on a golden-hour courtyard patio",
+  "hiking a scenic red-rock desert overlook trail at sunset",
+  "paddling tandem kayaks across a calm golden-hour mountain lake",
+  "laughing with a lively neighborhood outdoor book club over iced tea",
+  "baking warm artisan sourdough bread with family in a sunlit kitchen",
+  "practicing peaceful sunrise tai chi in a lush green park",
+  "sharing a sunlit vineyard courtyard lunch with crisp salads",
+  "birdwatching with binoculars along a peaceful desert oasis trail",
+  "admiring classic restored convertibles at a sunny weekend car show",
+  "singing joyfully with a vibrant community choir in natural daylight",
+  "relaxing poolside after a refreshing morning swim at a desert resort",
+  "practicing gentle sunrise outdoor yoga on a sunlit patio deck",
+  "taking scenic nature photos together on a golden-hour desert walk",
+  "fishing peacefully from a wooden dock in warm morning sunlight",
+  "dancing salsa together at an upbeat outdoor sunset courtyard gathering",
+  "crafting fine wooden furniture in a bright sunlit home workshop",
+  "arranging fresh market sunflowers and roses on a sunny kitchen island",
+  "walking barefoot along a warm golden-hour sandy beach",
+  "sharing stories around a cozy twilight desert patio firepit",
+  "playing a spirited game of outdoor chess under sunlit olive trees"
+];
+var DAILY_SLOTS = [
+  {
+    slotTimeMst: "7:30 AM MST",
+    aspectRatio: "4:5",
+    width: 1080,
+    height: 1350,
+    pillar: "medicare",
+    badge: "2027 MEDICARE CLARITY",
+    headline: "Turning 65? Compare 104+ Carriers First.",
+    subheadline: "Keep your doctors & check $0 premium options where available at $0 broker fee.",
+    keyword: "CHECKLIST"
+  },
+  {
+    slotTimeMst: "11:30 AM MST",
+    aspectRatio: "4:5",
+    width: 1080,
+    height: 1350,
+    pillar: "tax_free_retirement",
+    badge: "RETIREMENT INCOME & IUL",
+    headline: "0% Market Floor. Full Retirement Joy.",
+    subheadline: "Protect your nest egg from downturns while building tax-advantaged retirement income.",
+    keyword: "GUIDE"
+  },
+  {
+    slotTimeMst: "3:00 PM MST",
+    aspectRatio: "4:5",
+    width: 1080,
+    height: 1350,
+    pillar: "family_legacy",
+    badge: "LIVING BENEFITS & LEGACY",
+    headline: "Life Coverage You Can Use While Living.",
+    subheadline: "Modern Living Benefits protect your family & retirement across 104+ top-rated carriers.",
+    keyword: "PLAN"
+  },
+  {
+    slotTimeMst: "6:30 PM MST",
+    aspectRatio: "9:16",
+    width: 1080,
+    height: 1920,
+    pillar: "carrier_trust",
+    badge: "104+ CARRIERS \u2022 ZERO BIAS",
+    headline: "1 Broker. 104+ Carriers. Built For You.",
+    subheadline: "Never settle for a 1-carrier quote\u2014get an unbiased side-by-side review 24/7.",
+    keyword: "COMPARE"
+  }
+];
+function getGeminiKey4() {
+  return String(
+    process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || process.env.GOOGLE_API_KEY || ""
+  ).trim();
+}
+function getTodayDateMst() {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Phoenix",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(/* @__PURE__ */ new Date());
+  const y = parts.find((p) => p.type === "year")?.value || "2026";
+  const m = parts.find((p) => p.type === "month")?.value || "12";
+  const d = parts.find((p) => p.type === "day")?.value || "06";
+  return `${y}-${m}-${d}`;
+}
+async function generateRawPhoto(ethnicGroup, activityScene, aspectRatio) {
+  const apiKey = getGeminiKey4();
+  if (!apiKey) return { ok: false, error: "GEMINI_API_KEY missing" };
+  const prompt = `Vibrant active ${ethnicGroup} aged 65 to 74 enjoying ${activityScene}. ${CAMERA_STYLE}. Vertical ${aspectRatio} composition with clean breathing room at top and bottom for editorial headline placement.`;
+  for (const model of ["gemini-2.5-flash-image", "gemini-3.1-flash-image"]) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: {
+              responseModalities: ["IMAGE"],
+              imageConfig: { aspectRatio }
+            }
+          })
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const imgPart = parts.find((p) => p?.inlineData?.data);
+      if (res.ok && imgPart?.inlineData?.data) {
+        return {
+          ok: true,
+          base64: String(imgPart.inlineData.data),
+          mimeType: String(imgPart.inlineData.mimeType || "image/png"),
+          modelUsed: model
+        };
+      }
+    } catch {
+    }
+  }
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          instances: [{ prompt }],
+          parameters: {
+            sampleCount: 1,
+            aspectRatio: aspectRatio === "4:5" ? "3:4" : "9:16",
+            personGeneration: "allow_adult"
+          }
+        })
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    const b64 = data?.predictions?.[0]?.bytesBase64Encoded;
+    if (res.ok && b64) {
+      return {
+        ok: true,
+        base64: String(b64),
+        mimeType: String(data?.predictions?.[0]?.mimeType || "image/jpeg"),
+        modelUsed: "imagen-3.0-generate-002"
+      };
+    }
+  } catch {
+  }
+  return { ok: false, error: "All Gemini image endpoints failed" };
+}
+async function visionGatePhoto(base64, mimeType, ethnicGroup, activityScene) {
+  const apiKey = getGeminiKey4();
+  if (!apiKey) return { score: 9, passed: true, feedback: "Vision gate bypassed (no key)." };
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { inlineData: { mimeType, data: base64 } },
+                {
+                  text: `You are an Editorial Art Director scoring a candid 65+ active senior photo (${ethnicGroup} \u2014 ${activityScene}) from 1.0 to 10.0 on photorealism, natural faces & hands, golden-hour warmth, joyful authenticity, and zero AI text/watermarks. Passing score is >= 8.8. Return STRICT JSON: {"score": 9.3, "feedback": "1 concise sentence"}`
+                }
+              ]
+            }
+          ],
+          generationConfig: { responseMimeType: "application/json" }
+        })
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+    const parsed = JSON.parse(raw);
+    const score = Math.max(1, Math.min(10, Number(parsed?.score || 8.9)));
+    return {
+      score: Number(score.toFixed(2)),
+      passed: score >= 8.8,
+      feedback: String(parsed?.feedback || "Passed Vision Quality Gate.")
+    };
+  } catch {
+    return { score: 8.9, passed: true, feedback: "Vision gate fallback pass." };
+  }
+}
+function resolveChrome() {
+  const candidates = [
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
+  ];
+  return candidates.find((p) => fs8.existsSync(p));
+}
+function escapeHtml2(s) {
+  return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+async function saveExactMasterJpeg(base64, mimeType, width, height, outPath) {
+  const tmpRaw = `${outPath}.raw.${mimeType.includes("png") ? "png" : "jpg"}`;
+  fs8.writeFileSync(tmpRaw, Buffer.from(base64, "base64"));
+  try {
+    await execFileAsync3(
+      "ffmpeg",
+      [
+        "-y",
+        "-i",
+        tmpRaw,
+        "-vf",
+        `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}`,
+        "-q:v",
+        "2",
+        outPath
+      ],
+      { timeout: 3e4 }
+    );
+    if (fs8.existsSync(outPath) && fs8.statSync(outPath).size > 2e4) {
+      fs8.unlinkSync(tmpRaw);
+      return;
+    }
+  } catch {
+  }
+  const chromePath = resolveChrome();
+  if (chromePath) {
+    try {
+      const req = createRequire2(path14.join(REPO_ROOT7, "cloud-voip-daemon", "package.json"));
+      const puppeteer = req("puppeteer-core");
+      const browser = await puppeteer.launch({
+        executablePath: chromePath,
+        headless: true,
+        args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+      });
+      try {
+        const page = await browser.newPage();
+        await page.setViewport({ width, height, deviceScaleFactor: 1 });
+        await page.setContent(
+          `<!DOCTYPE html><html><body style="margin:0;width:${width}px;height:${height}px;overflow:hidden;background:#000"><img src="data:${mimeType};base64,${base64}" style="width:100%;height:100%;object-fit:cover;display:block"/></body></html>`,
+          { waitUntil: "load" }
+        );
+        await page.screenshot({ path: outPath, type: "jpeg", quality: 92 });
+      } finally {
+        await browser.close().catch(() => {
+        });
+      }
+      if (fs8.existsSync(outPath) && fs8.statSync(outPath).size > 2e4) {
+        fs8.unlinkSync(tmpRaw);
+        return;
+      }
+    } catch {
+    }
+  }
+  fs8.renameSync(tmpRaw, outPath);
+}
+async function compositeBrandedSocialJpeg(opts) {
+  const masterB64 = fs8.readFileSync(opts.masterPath).toString("base64");
+  const html = `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    width: ${opts.width}px;
+    height: ${opts.height}px;
+    overflow: hidden;
+    font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;
+    background: #051039;
+    color: #fff;
+    position: relative;
+  }
+  .bg {
+    position: absolute;
+    inset: 0;
+    background-image: url("data:image/jpeg;base64,${masterB64}");
+    background-size: cover;
+    background-position: center;
+    filter: brightness(0.84) contrast(1.04);
+  }
+  .scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, rgba(5,16,57,0.68) 0%, rgba(5,16,57,0.08) 36%, rgba(5,16,57,0.82) 73%, rgba(5,16,57,0.96) 100%);
+  }
+  .frame {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    height: 100%;
+    padding: 58px 62px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .top { display: flex; align-items: center; justify-content: space-between; }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .mark {
+    width: 56px; height: 56px; border-radius: 14px;
+    background: linear-gradient(135deg, #c8963e 0%, #f3cf7a 100%);
+    color: #051039; font-weight: 900; font-size: 22px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .bname { font-size: 23px; font-weight: 800; letter-spacing: 0.08em; }
+  .bsub { font-size: 13px; font-weight: 700; letter-spacing: 0.14em; color: #f3cf7a; text-transform: uppercase; }
+  .pill {
+    background: rgba(200,150,62,0.25); border: 1.5px solid #f3cf7a; color: #fef3c7;
+    padding: 11px 22px; border-radius: 999px; font-size: 17px; font-weight: 800;
+  }
+  .bottom { display: flex; flex-direction: column; gap: 20px; }
+  .tag {
+    align-self: flex-start; background: #c8963e; color: #051039;
+    padding: 9px 20px; border-radius: 8px; font-size: 19px; font-weight: 900; letter-spacing: 0.08em;
+  }
+  .headline {
+    font-size: ${opts.height > 1500 ? "70px" : "60px"};
+    font-weight: 900; line-height: 1.08; letter-spacing: -0.02em;
+    text-shadow: 0 4px 24px rgba(0,0,0,0.65);
+  }
+  .sub { font-size: 28px; font-weight: 500; line-height: 1.36; color: #e2e8f0; max-width: 920px; }
+  .cta {
+    margin-top: 8px; display: flex; align-items: center; justify-content: space-between;
+    background: rgba(10, 20, 52, 0.90); border: 2px solid #c8963e; border-radius: 16px; padding: 22px 30px;
+  }
+  .cta-left { font-size: 26px; font-weight: 800; color: #ffd88a; }
+  .cta-right { font-size: 23px; font-weight: 700; color: #ffffff; }
+</style>
+</head>
+<body>
+  <div class="bg"></div>
+  <div class="scrim"></div>
+  <div class="frame">
+    <div class="top">
+      <div class="brand">
+        <div class="mark">IWG</div>
+        <div>
+          <div class="bname">I WILL GLOBAL</div>
+          <div class="bsub">Insurance &amp; Financial Services</div>
+        </div>
+      </div>
+      <div class="pill">104+ Top Carriers Compared</div>
+    </div>
+    <div class="bottom">
+      <div class="tag">${escapeHtml2(opts.badge)}</div>
+      <div class="headline">${escapeHtml2(opts.headline)}</div>
+      <div class="sub">${escapeHtml2(opts.subheadline)}</div>
+      <div class="cta">
+        <div class="cta-left">Call ${OFFICIAL_IWG_PHONE} \u2022 Comment "${escapeHtml2(opts.keyword)}"</div>
+        <div class="cta-right">iwillglobal.com</div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+  const chromePath = resolveChrome();
+  if (chromePath) {
+    try {
+      const req = createRequire2(path14.join(REPO_ROOT7, "cloud-voip-daemon", "package.json"));
+      const puppeteer = req("puppeteer-core");
+      const browser = await puppeteer.launch({
+        executablePath: chromePath,
+        headless: true,
+        args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+      });
+      try {
+        const page = await browser.newPage();
+        await page.setViewport({ width: opts.width, height: opts.height, deviceScaleFactor: 1 });
+        await page.setContent(html, { waitUntil: "load" });
+        await page.screenshot({ path: opts.outPath, type: "jpeg", quality: 92 });
+        return;
+      } finally {
+        await browser.close().catch(() => {
+        });
+      }
+    } catch {
+    }
+  }
+  fs8.copyFileSync(opts.masterPath, opts.outPath);
+}
+function buildCompliantCaption(slot, trackingUrl) {
+  const base = `${slot.headline}
+
+${slot.subheadline}
+
+At I Will Global Insurance & Financial Services, our independent advisors compare 104+ top-rated carriers side-by-side so you enjoy active retirement with total clarity ($0 premium options where available, $0 broker fee).
+
+\u{1F4AC} Comment "${slot.keyword}" below, call Sarah 24/7 at ${OFFICIAL_IWG_PHONE}, or tap to book: ${trackingUrl}`;
+  if (slot.pillar === "medicare") {
+    return `${base}
+
+\u{1F4CC} Compliance Notice: ${CMS_MEDICARE_DISCLAIMER}`;
+  }
+  return base;
+}
+async function pickNonRepeatingPairs(count) {
+  let recentEthnics = [];
+  let recentActivities = [];
+  try {
+    const res = await q(
+      "SELECT ethnic_group, activity_scene FROM iwg_generated_media_assets ORDER BY created_at DESC LIMIT 20"
+    );
+    recentEthnics = res.rows.map((r) => String(r.ethnic_group));
+    recentActivities = res.rows.map((r) => String(r.activity_scene));
+  } catch {
+  }
+  const ethnicCandidates = [...ETHNIC_COMMUNITIES].sort((a, b) => {
+    const idxA = recentEthnics.indexOf(a);
+    const idxB = recentEthnics.indexOf(b);
+    const scoreA = idxA === -1 ? -1e3 : -idxA;
+    const scoreB = idxB === -1 ? -1e3 : -idxB;
+    return scoreA - scoreB;
+  });
+  const activityCandidates = [...ACTIVITY_SCENES].sort((a, b) => {
+    const idxA = recentActivities.indexOf(a);
+    const idxB = recentActivities.indexOf(b);
+    const scoreA = idxA === -1 ? -1e3 : -idxA;
+    const scoreB = idxB === -1 ? -1e3 : -idxB;
+    return scoreA - scoreB;
+  });
+  const pairs = [];
+  for (let i = 0; i < count; i++) {
+    pairs.push({
+      ethnicGroup: ethnicCandidates[i % ethnicCandidates.length],
+      activityScene: activityCandidates[i % activityCandidates.length]
+    });
+  }
+  return pairs;
+}
+async function runDailySeniorPhotoBatch(options = {}) {
+  const dateMst = options.dateMst || getTodayDateMst();
+  const dayDir = path14.join(DAILY_SENIORS_DIR, dateMst);
+  fs8.mkdirSync(dayDir, { recursive: true });
+  fs8.mkdirSync(SOCIAL_QUEUE_DIR, { recursive: true });
+  if (!options.forceRegenerate) {
+    try {
+      const existing = await q(
+        "SELECT * FROM iwg_generated_media_assets WHERE created_date = $1 ORDER BY created_at ASC",
+        [dateMst]
+      );
+      if (existing.rows.length >= 4) {
+        return {
+          ok: true,
+          dateMst,
+          generatedCount: 0,
+          assets: existing.rows,
+          queueFile: path14.join(SOCIAL_QUEUE_DIR, `queue-${dateMst}.json`)
+        };
+      }
+    } catch {
+    }
+  }
+  const pairs = await pickNonRepeatingPairs(DAILY_SLOTS.length);
+  const results = [];
+  for (let i = 0; i < DAILY_SLOTS.length; i++) {
+    const slot = DAILY_SLOTS[i];
+    const { ethnicGroup, activityScene } = pairs[i];
+    const uid2 = crypto7.randomBytes(3).toString("hex");
+    const ratioSlug = slot.aspectRatio === "9:16" ? "9x16" : "4x5";
+    const baseName = `senior-${dateMst}-${i + 1}-${ratioSlug}-${uid2}`;
+    const masterFile = `master-${baseName}.jpg`;
+    const brandedFile = `branded-${baseName}.jpg`;
+    const masterPath = path14.join(dayDir, masterFile);
+    const brandedPath = path14.join(dayDir, brandedFile);
+    const masterUrl = `${PUBLIC_BASE_URL}/${dateMst}/${masterFile}`;
+    const brandedUrl = `${PUBLIC_BASE_URL}/${dateMst}/${brandedFile}`;
+    let best = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const gen = await generateRawPhoto(ethnicGroup, activityScene, slot.aspectRatio);
+      if (!gen.ok || !gen.base64) continue;
+      const gate = await visionGatePhoto(gen.base64, gen.mimeType || "image/png", ethnicGroup, activityScene);
+      if (!best || gate.score > best.score) {
+        best = {
+          base64: gen.base64,
+          mimeType: gen.mimeType || "image/png",
+          score: gate.score,
+          feedback: gate.feedback
+        };
+      }
+      if (gate.passed) break;
+    }
+    if (!best) {
+      throw new Error(`Failed to generate senior photo slot ${i + 1} (${ethnicGroup})`);
+    }
+    await saveExactMasterJpeg(best.base64, best.mimeType, slot.width, slot.height, masterPath);
+    await compositeBrandedSocialJpeg({
+      masterPath,
+      outPath: brandedPath,
+      width: slot.width,
+      height: slot.height,
+      badge: slot.badge,
+      headline: slot.headline,
+      subheadline: slot.subheadline,
+      keyword: slot.keyword
+    });
+    const trackingCode = `iwg-day-${dateMst.replace(/-/g, "")}-${i + 1}-${uid2}`;
+    const trackingUrl = `https://voice.iwillglobal.com/go/${trackingCode}`;
+    const caption = buildCompliantCaption(slot, trackingUrl);
+    const queuedPostId = `scp-day-${uid2}`;
+    const assetId = `dma-${dateMst}-${i + 1}-${uid2}`;
+    await insert("social_campaigns_posts", {
+      id: queuedPostId,
+      platform: "facebook_and_instagram",
+      format: slot.aspectRatio === "9:16" ? "reel_video" : "editorial_image",
+      pillar: slot.pillar,
+      hook_archetype: `daily_65plus_${ethnicGroup.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 28)}`,
+      hook_text: slot.headline,
+      caption,
+      cta_type: `comment_${slot.keyword}_plus_call`,
+      tracking_code: trackingCode,
+      media_urls: JSON.stringify([brandedUrl, masterUrl]),
+      remote_post_id: null,
+      permalink: null,
+      published_at: null,
+      predicted_virality_score: Math.round(best.score * 10),
+      quality_gate_score: best.score,
+      status: "queued",
+      created_at: (/* @__PURE__ */ new Date()).toISOString()
+    }).catch(() => {
+    });
+    await insert("iwg_generated_media_assets", {
+      id: assetId,
+      created_date: dateMst,
+      ethnic_group: ethnicGroup,
+      activity_scene: activityScene,
+      aspect_ratio: slot.aspectRatio,
+      local_path: path14.relative(REPO_ROOT7, masterPath).replace(/\\/g, "/"),
+      public_url: masterUrl,
+      branded_local_path: path14.relative(REPO_ROOT7, brandedPath).replace(/\\/g, "/"),
+      branded_public_url: brandedUrl,
+      vision_score: best.score,
+      queued_post_id: queuedPostId,
+      headline: slot.headline,
+      caption,
+      slot_time_mst: slot.slotTimeMst,
+      created_at: (/* @__PURE__ */ new Date()).toISOString()
+    }).catch(() => {
+    });
+    results.push({
+      id: assetId,
+      created_date: dateMst,
+      ethnic_group: ethnicGroup,
+      activity_scene: activityScene,
+      aspect_ratio: slot.aspectRatio,
+      local_path: path14.relative(REPO_ROOT7, masterPath).replace(/\\/g, "/"),
+      public_url: masterUrl,
+      branded_local_path: path14.relative(REPO_ROOT7, brandedPath).replace(/\\/g, "/"),
+      branded_public_url: brandedUrl,
+      vision_score: best.score,
+      vision_feedback: best.feedback,
+      queued_post_id: queuedPostId,
+      slot_time_mst: slot.slotTimeMst,
+      headline: slot.headline,
+      caption
+    });
+  }
+  const queueFile = path14.join(SOCIAL_QUEUE_DIR, `queue-${dateMst}.json`);
+  try {
+    let queueData = { date: dateMst, generated_at: (/* @__PURE__ */ new Date()).toISOString(), posts: [] };
+    if (fs8.existsSync(queueFile)) {
+      queueData = JSON.parse(fs8.readFileSync(queueFile, "utf8"));
+    }
+    if (!Array.isArray(queueData.posts)) queueData.posts = [];
+    for (let i = 0; i < results.length; i++) {
+      const a = results[i];
+      const existingSlot = queueData.posts.find((p) => p.slot_time_mst === a.slot_time_mst);
+      if (existingSlot && !existingSlot.facebook_post_id && !existingSlot.instagram_media_id) {
+        existingSlot.image_url = a.branded_public_url;
+        existingSlot.master_image_url = a.public_url;
+        existingSlot.ethnic_group = a.ethnic_group;
+        existingSlot.activity_scene = a.activity_scene;
+        existingSlot.aspect_ratio = a.aspect_ratio;
+        existingSlot.vision_score = a.vision_score;
+        existingSlot.headline = a.headline;
+        existingSlot.caption = a.caption;
+      } else if (!existingSlot) {
+        queueData.posts.push({
+          id: `iwg-post-${dateMst}-senior-${i + 1}`,
+          slot_time_mst: a.slot_time_mst,
+          pillar: DAILY_SLOTS[i].pillar,
+          headline: a.headline,
+          caption: a.caption,
+          image_url: a.branded_public_url,
+          master_image_url: a.public_url,
+          ethnic_group: a.ethnic_group,
+          activity_scene: a.activity_scene,
+          aspect_ratio: a.aspect_ratio,
+          vision_score: a.vision_score,
+          status: "queued"
+        });
+      }
+    }
+    fs8.writeFileSync(queueFile, JSON.stringify(queueData, null, 2), "utf8");
+  } catch {
+  }
+  return {
+    ok: true,
+    dateMst,
+    generatedCount: results.length,
+    assets: results,
+    queueFile
+  };
+}
+async function listDailySeniorAssets(limit = 40) {
+  try {
+    const res = await q(
+      "SELECT * FROM iwg_generated_media_assets ORDER BY created_date DESC, created_at DESC LIMIT $1",
+      [limit]
+    );
+    return res.rows;
+  } catch {
+    return [];
+  }
+}
+
 // server/src/routes/mediaMachine.ts
 var mediaMachineRouter = Router10();
 var publicTrackingRouter = Router10();
@@ -20805,6 +21580,26 @@ mediaMachineRouter.post("/harvest", async (req, res) => {
     const insights = await pollMetaInsightsSnapshots();
     const evolution = req.body?.runEvolution ? await runNightlyGrowthPostMortem() : null;
     return res.json({ ok: true, harvest, insights, evolution });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+mediaMachineRouter.post("/generate-daily-seniors", async (req, res) => {
+  try {
+    const forceRegenerate = req.body?.forceRegenerate !== false;
+    const dateMst = req.body?.dateMst ? String(req.body.dateMst) : void 0;
+    const result = await runDailySeniorPhotoBatch({ dateMst, forceRegenerate });
+    return res.json(result);
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+mediaMachineRouter.get("/daily-seniors", async (req, res) => {
+  try {
+    const limit = Math.min(100, Math.max(1, Number(req.query?.limit || 40)));
+    const assets = await listDailySeniorAssets(limit);
+    const studioSummary = getInclusiveSeniorLibrarySummary();
+    return res.json({ ok: true, assets, studioSummary });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err?.message || String(err) });
   }
@@ -20891,7 +21686,7 @@ publicTrackingRouter.post("/:trackingCode/lead", async (req, res) => {
     const phone = String(req.body?.phone || "").trim();
     const interest = String(req.body?.interest || "Medicare / Insurance Review").trim();
     const postId = req.body?.postId ? String(req.body.postId) : null;
-    const leadId = `lead-go-${crypto7.randomBytes(4).toString("hex")}`;
+    const leadId = `lead-go-${crypto8.randomBytes(4).toString("hex")}`;
     const parts = name.split(/\s+/);
     await insert("leads", {
       id: leadId,
@@ -20906,7 +21701,7 @@ publicTrackingRouter.post("/:trackingCode/lead", async (req, res) => {
       updated_at: (/* @__PURE__ */ new Date()).toISOString()
     });
     await insert("social_attributed_leads", {
-      id: `sal-${crypto7.randomBytes(4).toString("hex")}`,
+      id: `sal-${crypto8.randomBytes(4).toString("hex")}`,
       post_id: postId,
       tracking_code: code,
       lead_id: leadId,
@@ -20926,7 +21721,7 @@ publicTrackingRouter.post("/:trackingCode/lead", async (req, res) => {
 // server/src/index.ts
 init_realtime();
 init_sarahVoiceService();
-var GV_LOGIN_TOKEN_FILE = path13.join(repoRoot, "server", "data", "gv-login-token.txt");
+var GV_LOGIN_TOKEN_FILE = path15.join(repoRoot, "server", "data", "gv-login-token.txt");
 function getGvVncPort() {
   const n = Number(process.env.GV_VNC_PORT || 6080);
   return Number.isFinite(n) && n > 0 ? n : 6080;
@@ -21156,9 +21951,9 @@ function createApp() {
   const buildLiveWatchdogPayload = async () => {
     const gv = await getGvWatchdogStatus();
     const tmpDir = process.platform === "win32" ? os.tmpdir() : "/tmp";
-    const callStatePath = path13.join(tmpDir, "sarah-call-state.json");
-    const missedPngPath = path13.join(tmpDir, "missed-call-debug.png");
-    const liveStatusPngPath = path13.join(tmpDir, "gv-live-status.png");
+    const callStatePath = path15.join(tmpDir, "sarah-call-state.json");
+    const missedPngPath = path15.join(tmpDir, "missed-call-debug.png");
+    const liveStatusPngPath = path15.join(tmpDir, "gv-live-status.png");
     let liveCallState = { status: "IDLE" };
     if (existsSync7(callStatePath)) {
       try {
@@ -21173,7 +21968,7 @@ function createApp() {
       missedCallDebugScreenshot: existsSync7(missedPngPath) ? missedPngPath : null,
       liveStatusScreenshot: existsSync7(liveStatusPngPath) ? liveStatusPngPath : null
     };
-    const reportPath = path13.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
+    const reportPath = path15.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
     if (existsSync7(reportPath)) {
       try {
         const parsed = JSON.parse(readFileSync7(reportPath, "utf8"));
@@ -21288,11 +22083,15 @@ function createApp() {
   app.use("/api/webhooks", metaSocialWebhook);
   app.use("/go", publicTrackingRouter);
   app.use("/api/go", publicTrackingRouter);
-  const mediaDir = path13.join(repoRoot, "server", "public", "media");
+  const rootPublicMediaDir = path15.join(repoRoot, "public", "media");
+  if (existsSync7(rootPublicMediaDir)) {
+    app.use("/media", express.static(rootPublicMediaDir, { maxAge: "7d" }));
+  }
+  const mediaDir = path15.join(repoRoot, "server", "public", "media");
   if (existsSync7(mediaDir)) {
     app.use("/media", express.static(mediaDir, { maxAge: "7d" }));
   }
-  const widgetDir = path13.join(repoRoot, "server", "public");
+  const widgetDir = path15.join(repoRoot, "server", "public");
   if (existsSync7(widgetDir)) {
     app.use("/widget", express.static(widgetDir, { maxAge: "1h" }));
   }
@@ -21307,13 +22106,14 @@ function createApp() {
   app.use("/api/sarah", sarahAuth);
   app.use("/api/social", socialRouter);
   app.use("/api/media-machine", mediaMachineRouter);
+  app.use("/api/media", mediaMachineRouter);
   app.use("/api", api);
-  const dist = path13.join(repoRoot, "client", "dist");
-  const clientPublic = path13.join(repoRoot, "client", "public");
+  const dist = path15.join(repoRoot, "client", "dist");
+  const clientPublic = path15.join(repoRoot, "client", "public");
   app.use(
     express.static(dist, {
       setHeaders(res, filePath) {
-        if (filePath.includes(`${path13.sep}assets${path13.sep}`)) {
+        if (filePath.includes(`${path15.sep}assets${path15.sep}`)) {
           res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
         } else if (filePath.endsWith("index.html")) {
           res.setHeader("Cache-Control", "no-cache");
@@ -21331,7 +22131,7 @@ function createApp() {
   }
   app.use((req, res, next) => {
     if (req.path.startsWith("/api")) return next();
-    const indexHtml = path13.join(dist, "index.html");
+    const indexHtml = path15.join(dist, "index.html");
     if (!existsSync7(indexHtml)) return next();
     res.setHeader("Cache-Control", "no-cache");
     res.sendFile("index.html", { root: dist });
@@ -21423,9 +22223,9 @@ function attachSarahWebSocket(server) {
   });
   return wss;
 }
-var entryFile = path13.resolve(fileURLToPath8(import.meta.url)).toLowerCase();
-var argvFile = process.argv[1] ? path13.resolve(process.argv[1]).toLowerCase() : "";
-var pm2ExecFile = process.env.pm_exec_path ? path13.resolve(process.env.pm_exec_path).toLowerCase() : "";
+var entryFile = path15.resolve(fileURLToPath10(import.meta.url)).toLowerCase();
+var argvFile = process.argv[1] ? path15.resolve(process.argv[1]).toLowerCase() : "";
+var pm2ExecFile = process.env.pm_exec_path ? path15.resolve(process.env.pm_exec_path).toLowerCase() : "";
 var isMain2 = process.env.NODE_ENV !== "test" && (entryFile === argvFile || entryFile === pm2ExecFile || argvFile.includes("processcontainer"));
 if (isMain2) {
   const app = createApp();

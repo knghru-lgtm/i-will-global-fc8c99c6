@@ -484,4 +484,28 @@ CREATE TABLE IF NOT EXISTS social_post_critiques (
 
 CREATE INDEX IF NOT EXISTS idx_social_genes_status ON social_hook_genes(status, generation_num DESC);
 CREATE INDEX IF NOT EXISTS idx_social_critiques_code ON social_post_critiques(tracking_code, iteration ASC);
+
+-- ============================================================================
+-- DAILY 65+ MULTICULTURAL PHOTO GENERATOR & SOCIAL QUEUE FEEDER
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS iwg_generated_media_assets (
+  id TEXT PRIMARY KEY,
+  created_date TEXT NOT NULL,
+  ethnic_group TEXT NOT NULL,
+  activity_scene TEXT NOT NULL,
+  aspect_ratio TEXT NOT NULL,
+  local_path TEXT NOT NULL,
+  public_url TEXT NOT NULL,
+  branded_local_path TEXT,
+  branded_public_url TEXT,
+  vision_score REAL NOT NULL DEFAULT 9.0,
+  queued_post_id TEXT,
+  headline TEXT,
+  caption TEXT,
+  slot_time_mst TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_iwg_media_date ON iwg_generated_media_assets(created_date DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_iwg_media_ethnic ON iwg_generated_media_assets(ethnic_group, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_social_playbook_active ON social_winning_playbook(dimension, active, win_rate_lift DESC);

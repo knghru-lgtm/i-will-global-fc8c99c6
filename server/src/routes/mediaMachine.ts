@@ -11,6 +11,8 @@ import { ensureBaselinePlaybook, ensureSeededHookGenes, type EvolutionLane, type
 import { generateAndPublishViralPost } from '../../../src/media-engine/publisherPipeline.ts';
 import { harvestMetaCommentsOnce } from '../../../src/media-engine/leadHarvester.ts';
 import { pollMetaInsightsSnapshots, runNightlyGrowthPostMortem } from '../../../src/media-engine/learner.ts';
+import { runDailySeniorPhotoBatch, listDailySeniorAssets } from '../../../src/media-engine/dailySeniorPhotoFeeder.ts';
+import { getInclusiveSeniorLibrarySummary } from '../../../src/media-engine/studio/seniorAssetLibrary.ts';
 
 export const mediaMachineRouter = Router();
 export const publicTrackingRouter = Router();
@@ -100,6 +102,37 @@ mediaMachineRouter.post('/harvest', async (req: Request, res: Response) => {
     const insights = await pollMetaInsightsSnapshots();
     const evolution = req.body?.runEvolution ? await runNightlyGrowthPostMortem() : null;
     return res.json({ ok: true, harvest, insights, evolution });
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+
+/**
+ * POST /api/media/generate-daily-seniors (and /api/media-machine/generate-daily-seniors)
+ * Generates a fresh 4-photo 65+ multicultural batch (3x 4:5 + 1x 9:16), vision-gates each >= 8.8/10,
+ * composites IWG branded versions, and injects directly into the IWG social queue.
+ */
+mediaMachineRouter.post('/generate-daily-seniors', async (req: Request, res: Response) => {
+  try {
+    const forceRegenerate = req.body?.forceRegenerate !== false;
+    const dateMst = req.body?.dateMst ? String(req.body.dateMst) : undefined;
+    const result = await runDailySeniorPhotoBatch({ dateMst, forceRegenerate });
+    return res.json(result);
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+
+/**
+ * GET /api/media/daily-seniors (and /api/media-machine/daily-seniors)
+ * Returns generated 65+ multicultural assets for the CRM gallery view.
+ */
+mediaMachineRouter.get('/daily-seniors', async (req: Request, res: Response) => {
+  try {
+    const limit = Math.min(100, Math.max(1, Number(req.query?.limit || 40)));
+    const assets = await listDailySeniorAssets(limit);
+    const studioSummary = getInclusiveSeniorLibrarySummary();
+    return res.json({ ok: true, assets, studioSummary });
   } catch (err: any) {
     return res.status(500).json({ ok: false, error: err?.message || String(err) });
   }

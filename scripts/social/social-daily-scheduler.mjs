@@ -41,6 +41,7 @@ import { harvestMetaCommentsOnce } from '../../src/media-engine/leadHarvester.ts
 import { pollMetaInsightsSnapshots, runNightlyGrowthPostMortem } from '../../src/media-engine/learner.ts';
 import { ensureSeededHookGenes } from '../../src/media-engine/strategist.ts';
 import { mineCallerQuestions } from '../../src/media-engine/callerMiner.ts';
+import { runDailySeniorPhotoBatch } from '../../src/media-engine/dailySeniorPhotoFeeder.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -87,6 +88,7 @@ const SLOT_MINUTES_MST = {
 
 let lastOptimizedDate = '';
 let lastNightlyPostMortemDate = '';
+let lastDailySeniorBatchDate = '';
 let lastInsightsPollMs = 0;
 let lastCallerMineMs = 0;
 let lastCommentHarvestMs = 0;
@@ -109,6 +111,21 @@ async function tick() {
   const todayMst = SocialOptimizationLoop.getTodayDateMst();
   const nowMinutes = getArizonaNowMinutes();
   const queueFile = path.join(QUEUE_DIR, `queue-${todayMst}.json`);
+
+  // 6:00 AM MST Daily 65+ Multicultural Photo Generator & Queue Feeder (4 fresh photos/day)
+  if (nowMinutes >= 6 * 60 && lastDailySeniorBatchDate !== todayMst) {
+    lastDailySeniorBatchDate = todayMst;
+    try {
+      const batchRes = await runDailySeniorPhotoBatch({ dateMst: todayMst, forceRegenerate: false });
+      if (batchRes.generatedCount > 0) {
+        console.log(
+          `[Social Scheduler] 6:00 AM MST Daily 65+ Photo Feeder: generated ${batchRes.generatedCount} fresh multicultural photos -> ${batchRes.queueFile}`
+        );
+      }
+    } catch (photoErr) {
+      console.error('[Social Scheduler] 6:00 AM MST Daily 65+ Photo Feeder error:', photoErr?.message || photoErr);
+    }
+  }
 
   let batch;
   if (fs.existsSync(queueFile)) {

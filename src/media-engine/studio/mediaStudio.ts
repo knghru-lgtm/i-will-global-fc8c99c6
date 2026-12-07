@@ -14,6 +14,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { selectNextInclusiveSeniorAsset } from './seniorAssetLibrary.ts';
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -57,7 +58,40 @@ export async function generatePhotorealisticBackdrop(
 
   const enrichedPrompt = `${scenePrompt}. Editorial magazine photography, warm Arizona golden-hour natural sunlight, authentic joyful expressions, shallow depth of field, crisp 85mm lens, zero text, zero watermarks, zero distorted hands.`;
 
-  // 1. Try Imagen 3 (`imagen-3.0-generate-002`)
+  // 1. Try Gemini 2.5 / 3.1 Flash native image generation (GA)
+  for (const model of ['gemini-2.5-flash-image', 'gemini-3.1-flash-image']) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: enrichedPrompt }] }],
+            generationConfig: {
+              responseModalities: ['IMAGE'],
+              imageConfig: { aspectRatio: aspectRatio === '3:4' ? '4:5' : aspectRatio },
+            },
+          }),
+        }
+      );
+      const data: any = await res.json().catch(() => ({}));
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const imgPart = parts.find((p: any) => p?.inlineData?.data);
+      if (res.ok && imgPart?.inlineData?.data) {
+        return {
+          ok: true,
+          base64: String(imgPart.inlineData.data),
+          mimeType: String(imgPart.inlineData.mimeType || 'image/png'),
+          modelUsed: model,
+        };
+      }
+    } catch {
+      // try next model
+    }
+  }
+
+  // 2. Fallback: Imagen 3 (`imagen-3.0-generate-002`)
   try {
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${encodeURIComponent(apiKey)}`,
@@ -82,34 +116,6 @@ export async function generatePhotorealisticBackdrop(
         base64: String(b64),
         mimeType: String(data?.predictions?.[0]?.mimeType || 'image/jpeg'),
         modelUsed: 'imagen-3.0-generate-002',
-      };
-    }
-  } catch {
-    // fall through to Gemini native image output
-  }
-
-  // 2. Fallback: Gemini 2.0/2.5 Flash native image generation
-  try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image-preview:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: enrichedPrompt }] }],
-          generationConfig: { responseModalities: ['IMAGE'] },
-        }),
-      }
-    );
-    const data: any = await res.json().catch(() => ({}));
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const imgPart = parts.find((p: any) => p?.inlineData?.data);
-    if (res.ok && imgPart?.inlineData?.data) {
-      return {
-        ok: true,
-        base64: String(imgPart.inlineData.data),
-        mimeType: String(imgPart.inlineData.mimeType || 'image/png'),
-        modelUsed: 'gemini-2.5-flash-image-preview',
       };
     }
   } catch {
@@ -403,19 +409,31 @@ export async function renderEditorialImage(params: {
   let qualityFeedback = 'Curated luxury editorial backdrop.';
   let modelUsed = 'curated-editorial';
 
-  // Generate photorealistic backdrop + Vision Quality Gate (>= 8.5/10, up to 2 attempts)
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    const gen = await generatePhotorealisticBackdrop(
-      params.scenePrompt,
-      isVertical ? '9:16' : '3:4'
-    );
-    if (!gen.ok || !gen.base64) break;
-    const gate = await runVisionQualityGate(gen.base64, gen.mimeType || 'image/jpeg');
-    qualityScore = gate.score;
-    qualityFeedback = gate.feedback;
-    modelUsed = gen.modelUsed || 'imagen-3.0-generate-002';
-    backdropDataUri = `data:${gen.mimeType || 'image/jpeg'};base64,${gen.base64}`;
-    if (gate.passed) break;
+  // Prefer round-robin Inclusive 65+ Active Senior Photo Library (zero back-to-back ethnic/activity repeats)
+  const rotatedSenior = selectNextInclusiveSeniorAsset({
+    aspectRatio: isVertical ? '9:16' : '4:5',
+    platform: isVertical ? 'reels_shorts' : 'feed',
+  });
+  if (rotatedSenior) {
+    backdropDataUri = rotatedSenior.dataUri;
+    qualityScore = Number(rotatedSenior.asset.vision_score || 9.2);
+    qualityFeedback = `Inclusive 65+ Studio (${rotatedSenior.asset.demographic_group} • ${rotatedSenior.asset.activity})`;
+    modelUsed = `seniors-65plus:${rotatedSenior.asset.id}`;
+  } else {
+    // Fallback: Generate photorealistic backdrop + Vision Quality Gate (>= 8.8/10, up to 2 attempts)
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const gen = await generatePhotorealisticBackdrop(
+        params.scenePrompt,
+        isVertical ? '9:16' : '3:4'
+      );
+      if (!gen.ok || !gen.base64) break;
+      const gate = await runVisionQualityGate(gen.base64, gen.mimeType || 'image/jpeg');
+      qualityScore = gate.score;
+      qualityFeedback = gate.feedback;
+      modelUsed = gen.modelUsed || 'gemini-2.5-flash-image';
+      backdropDataUri = `data:${gen.mimeType || 'image/jpeg'};base64,${gen.base64}`;
+      if (gate.passed) break;
+    }
   }
 
   const outFile = path.join(PUBLIC_MEDIA_DIR, `${params.slug}.jpg`);

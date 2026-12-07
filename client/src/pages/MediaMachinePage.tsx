@@ -34,25 +34,46 @@ interface PlaybookRule {
   confidence: number;
 }
 
+interface DailySeniorAsset {
+  id: string;
+  created_date: string;
+  ethnic_group: string;
+  activity_scene: string;
+  aspect_ratio: string;
+  public_url: string;
+  branded_public_url?: string;
+  vision_score: number;
+  slot_time_mst?: string;
+  headline?: string;
+}
+
 export const MediaMachinePage: React.FC = () => {
   const [posts, setPosts] = useState<CampaignPost[]>([]);
   const [playbook, setPlaybook] = useState<PlaybookRule[]>([]);
+  const [dailyAssets, setDailyAssets] = useState<DailySeniorAsset[]>([]);
   const [summary, setSummary] = useState({ totalPosts: 0, totalAttributedLeads: 0, activeRules: 0 });
   const [pillar, setPillar] = useState('medicare');
   const [format, setFormat] = useState<'editorial_image' | 'reel_video'>('editorial_image');
   const [loading, setLoading] = useState(true);
   const [publishing, setPublishing] = useState(false);
   const [harvesting, setHarvesting] = useState(false);
+  const [generatingSeniors, setGeneratingSeniors] = useState(false);
   const [banner, setBanner] = useState('');
 
   const loadOverview = async () => {
     setLoading(true);
     try {
-      const data = await api.get('/media-machine/overview');
+      const [data, seniorsData] = await Promise.all([
+        api.get('/media-machine/overview'),
+        api.get('/media/daily-seniors?limit=24').catch(() => ({ ok: false, assets: [] })),
+      ]);
       if (data?.ok) {
         setPosts(data.posts || []);
         setPlaybook(data.playbook || []);
         setSummary(data.summary || { totalPosts: 0, totalAttributedLeads: 0, activeRules: 0 });
+      }
+      if (seniorsData?.ok) {
+        setDailyAssets(seniorsData.assets || []);
       }
     } catch (err: any) {
       setBanner(`Unable to load Media Machine overview: ${err?.message || err}`);
@@ -99,6 +120,24 @@ export const MediaMachinePage: React.FC = () => {
       setBanner(`Harvest error: ${err?.message || err}`);
     } finally {
       setHarvesting(false);
+    }
+  };
+
+  const handleGenerateDailySeniors = async () => {
+    setGeneratingSeniors(true);
+    setBanner('Generating 4 brand-new 65+ multicultural editorial photos (3x 4:5 + 1x 9:16), running Gemini Vision Quality Gate (>= 8.8/10), compositing IWG overlays, and queuing for FB/IG...');
+    try {
+      const res = await api.post('/media/generate-daily-seniors', { forceRegenerate: true });
+      if (res?.ok) {
+        setBanner(`Generated & queued ${res.generatedCount || 4} fresh 65+ multicultural photos for ${res.dateMst}!`);
+        await loadOverview();
+      } else {
+        setBanner(`Daily 65+ photo batch failed: ${res?.error || 'Unknown error'}`);
+      }
+    } catch (err: any) {
+      setBanner(`Daily 65+ photo batch error: ${err?.message || err}`);
+    } finally {
+      setGeneratingSeniors(false);
     }
   };
 
@@ -205,6 +244,67 @@ export const MediaMachinePage: React.FC = () => {
             </div>
           ))}
         </div>
+      </div>
+
+      {/* Daily 65+ Multicultural Photo Studio Gallery */}
+      <div style={{ background: '#111c3a', border: '1px solid #243566', borderRadius: '14px', padding: '1.25rem', marginBottom: '1.5rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800, color: '#ffd88a' }}>
+              📸 Daily 65+ Multicultural Photo Studio (6:00 AM MST Auto-Feeder)
+            </h2>
+            <p style={{ margin: '0.25rem 0 0', fontSize: '0.82rem', color: '#94a3b8' }}>
+              Generates 4 fresh Vision-gated (&gt;= 8.8/10) editorial photos daily across 9 communities &amp; 32 activities (3x 4:5 Feed + 1x 9:16 Reel)
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={generatingSeniors}
+            onClick={handleGenerateDailySeniors}
+            style={{
+              padding: '0.6rem 1.05rem',
+              borderRadius: '8px',
+              border: '1px solid #c8963e',
+              background: 'rgba(200, 150, 62, 0.22)',
+              color: '#fef3c7',
+              fontWeight: 800,
+              cursor: generatingSeniors ? 'wait' : 'pointer',
+            }}
+          >
+            {generatingSeniors ? 'Generating 4 Photos...' : '✨ Generate 4-Photo Batch Now'}
+          </button>
+        </div>
+        {dailyAssets.length === 0 ? (
+          <div style={{ color: '#94a3b8', fontSize: '0.88rem' }}>
+            No daily 65+ batches generated yet. Click "Generate 4-Photo Batch Now" or wait for the 6:00 AM MST automatic run.
+          </div>
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: '0.9rem' }}>
+            {dailyAssets.map((a) => (
+              <div key={a.id} style={{ background: '#0b1430', border: '1px solid #1e3163', borderRadius: '10px', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+                <img
+                  src={a.branded_public_url || a.public_url}
+                  alt={a.activity_scene}
+                  style={{ width: '100%', height: '210px', objectFit: 'cover' }}
+                />
+                <div style={{ padding: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.35rem', flex: 1 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', fontWeight: 800 }}>
+                    <span style={{ color: '#38bdf8' }}>{a.aspect_ratio} • {a.slot_time_mst || a.created_date}</span>
+                    <span style={{ color: '#34d399' }}>Vision {Number(a.vision_score || 9).toFixed(1)}/10</span>
+                  </div>
+                  <div style={{ fontWeight: 800, fontSize: '0.86rem', color: '#fff' }}>{a.ethnic_group}</div>
+                  <div style={{ fontSize: '0.78rem', color: '#cbd5e1', lineHeight: 1.35 }}>{a.activity_scene}</div>
+                  <div style={{ display: 'flex', gap: '0.65rem', marginTop: 'auto', paddingTop: '0.45rem', fontSize: '0.75rem' }}>
+                    {a.branded_public_url && (
+                      <a href={a.branded_public_url} target="_blank" rel="noreferrer" style={{ color: '#ffd88a', fontWeight: 700 }}>Branded ↗</a>
+                    )}
+                    <a href={a.public_url} target="_blank" rel="noreferrer" style={{ color: '#7dd3fc', fontWeight: 700 }}>Clean Master ↗</a>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Live Gallery of Published Posts */}

@@ -437,6 +437,10 @@ export function createApp() {
   app.use('/api/webhooks', metaSocialWebhook);
   app.use('/go', publicTrackingRouter);
   app.use('/api/go', publicTrackingRouter);
+  const rootPublicMediaDir = path.join(repoRoot, 'public', 'media');
+  if (existsSync(rootPublicMediaDir)) {
+    app.use('/media', express.static(rootPublicMediaDir, { maxAge: '7d' }));
+  }
   const mediaDir = path.join(repoRoot, 'server', 'public', 'media');
   if (existsSync(mediaDir)) {
     app.use('/media', express.static(mediaDir, { maxAge: '7d' }));
@@ -458,6 +462,7 @@ export function createApp() {
   app.use('/api/sarah', sarahAuth);
   app.use('/api/social', socialRouter);
   app.use('/api/media-machine', mediaMachineRouter);
+  app.use('/api/media', mediaMachineRouter);
   app.use('/api', api);
 
   // Serve the built 100% online web app on Google Cloud (https://iwillglobal.com & https://voice.iwillglobal.com)
