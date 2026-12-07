@@ -25,10 +25,10 @@ export const MIN_OPENING_SCRIPT_PCM_BYTES = 96000; // >= 2.0s of 24kHz 16-bit mo
 export const INITIAL_BARGE_IN_GUARD_MS = 6000; // 6s immunity against connection static/click barge-in
 
 const AFTER_HOURS_CLOSED_GREETING =
-  'Thank you for calling I Will Global. Our advisors are currently offline for the evening, but I am right here to get you scheduled for a dedicated telephone consultation during our regular business hours, Monday through Friday from 8 AM to 5 PM Arizona time. Whom do I have the pleasure of speaking with?';
+  "Hi there, thank you for calling I Will Global. Our licensed advisors have stepped away for the evening, but I'm right here to get you set up for a quick complimentary phone review during business hours. Who do I have the pleasure of speaking with?";
 
 const BUSINESS_HOURS_OPENING_GREETING =
-  'Thank you for calling I Will Global Insurance and Financial Services. This is Sarah speaking. Whom do I have the pleasure of speaking with, and how may I help you today?';
+  "Hi there, thank you for calling I Will Global! This is Sarah—who do I have the pleasure of speaking with, and how can I help you today?";
 
 function hydrateDotEnv(): void {
   try {
@@ -362,9 +362,30 @@ export class GeminiVindemiatrixCallBridge {
     }
   }
 
+  private applyWarmStudioDsp(pcm: Buffer, isTurnStart: boolean): Buffer {
+    // Gentle broadcast warmth + soft-limiter (-1.5 dBFS) + 4ms de-click fade-in at turn start
+    const out = Buffer.from(pcm);
+    const totalSamples = Math.floor(out.length / 2);
+    const fadeSamples = isTurnStart ? Math.min(totalSamples, 96) : 0; // 4ms @ 24kHz
+    const gain = 0.92;
+    for (let i = 0; i < totalSamples; i++) {
+      let s = (out.readInt16LE(i * 2) / 32768.0) * gain;
+      // Soft tanh saturation for warm studio microphone character without harsh digital clipping
+      s = Math.tanh(s * 1.08) / Math.tanh(1.08);
+      if (fadeSamples > 0 && i < fadeSamples) {
+        s *= i / fadeSamples;
+      }
+      const clamped = Math.max(-32767, Math.min(32767, Math.round(s * 32767)));
+      out.writeInt16LE(clamped, i * 2);
+    }
+    return out;
+  }
+
   private writePcmToSarahMic(pcm: Buffer): void {
     if (!pcm || pcm.length === 0 || !this.isRunning) return;
-    this.jitterBuffer = Buffer.concat([this.jitterBuffer, pcm]);
+    const isTurnStart = !this.isSpeaking && this.jitterBuffer.length === 0;
+    const warmPcm = this.applyWarmStudioDsp(pcm, isTurnStart);
+    this.jitterBuffer = Buffer.concat([this.jitterBuffer, warmPcm]);
     this.ensurePacatPlayback();
 
     // 60ms continuous jitter buffer (2880 bytes)
@@ -560,13 +581,15 @@ export class GeminiVindemiatrixCallBridge {
         model: liveModel,
         generationConfig: {
           responseModalities: ['AUDIO'],
+          temperature: 0.78,
           speechConfig: speechRes.speechConfig,
         },
         realtimeInputConfig: {
           automaticActivityDetection: {
             startOfSpeechSensitivity: 'START_SENSITIVITY_LOW',
             endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
-            silenceDurationMs: 900,
+            prefixPaddingMs: 220,
+            silenceDurationMs: 650,
           },
         },
         systemInstruction: {

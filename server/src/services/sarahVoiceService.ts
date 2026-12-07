@@ -145,10 +145,10 @@ export function getOfficeHoursSpec() {
 }
 
 export const BUSINESS_HOURS_OPENING_GREETING =
-  'Thank you for calling IWG Insurance and Financial Services, where we serve as your 100% free fiduciary advisory representing over 104 premier carriers with zero broker fees. This is Sarah speaking. How may I direct your call today?';
+  "Hi there, thank you for calling I Will Global! This is Sarah—who do I have the pleasure of speaking with, and how can I help you today?";
 
 export const AFTER_HOURS_DETERMINISTIC_GREETING =
-  'Thank you for calling I Will Global. Our advisors are currently offline for the evening, but I am right here to get you scheduled for a dedicated telephone consultation during our regular business hours, Monday through Friday from 8 AM to 5 PM Arizona time. Whom do I have the pleasure of speaking with?';
+  "Hi there, thank you for calling I Will Global. Our licensed advisors have stepped away for the evening, but I'm right here to get you set up for a quick complimentary phone review during business hours, Monday through Saturday from 9 AM to 7 PM Arizona time. Who do I have the pleasure of speaking with?";
 
 export function buildBusinessHoursGreeting(): string {
   return BUSINESS_HOURS_OPENING_GREETING;

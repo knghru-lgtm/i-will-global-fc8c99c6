@@ -9166,8 +9166,8 @@ var init_sarahVoiceService = __esm({
     activeGvTransferMap = /* @__PURE__ */ new Map();
     PHOENIX_OFFSET_MS2 = 7 * 3600 * 1e3;
     DAY_NAMES_SHORT = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-    BUSINESS_HOURS_OPENING_GREETING = "Thank you for calling IWG Insurance and Financial Services, where we serve as your 100% free fiduciary advisory representing over 104 premier carriers with zero broker fees. This is Sarah speaking. How may I direct your call today?";
-    AFTER_HOURS_DETERMINISTIC_GREETING = "Thank you for calling I Will Global. Our advisors are currently offline for the evening, but I am right here to get you scheduled for a dedicated telephone consultation during our regular business hours, Monday through Friday from 8 AM to 5 PM Arizona time. Whom do I have the pleasure of speaking with?";
+    BUSINESS_HOURS_OPENING_GREETING = "Hi there, thank you for calling I Will Global! This is Sarah\u2014who do I have the pleasure of speaking with, and how can I help you today?";
+    AFTER_HOURS_DETERMINISTIC_GREETING = "Hi there, thank you for calling I Will Global. Our licensed advisors have stepped away for the evening, but I'm right here to get you set up for a quick complimentary phone review during business hours, Monday through Saturday from 9 AM to 7 PM Arizona time. Who do I have the pleasure of speaking with?";
     phoenixDateTimeFormatter = new Intl.DateTimeFormat("en-US", {
       timeZone: "America/Phoenix",
       year: "numeric",

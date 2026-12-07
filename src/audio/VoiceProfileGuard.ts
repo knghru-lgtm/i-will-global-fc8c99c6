@@ -39,7 +39,11 @@ const BANNED_VOICE_NAMES = new Set<string>([
 ]);
 
 export const SARAH_VOCAL_STYLE_DIRECTIVE =
-  'VOCAL STYLE LOCK (Vindemiatrix): Speak in a gentle, warm, unhurried feminine cadence with natural conversational breath pacing. Sound welcoming, empathetic, and poised—never rushed, clipped, or robotic.';
+  'VOCAL STYLE LOCK (Vindemiatrix — Ultra-Natural Human Telephone Presence): ' +
+  'Speak like a real, warm, smiling person having an unhurried one-on-one phone conversation from Scottsdale, Arizona—never like a script reader or IVR. ' +
+  'Always use natural contractions ("I\'m", "we\'re", "you\'re", "that\'s", "let\'s", "I\'d love to") and speak in short, relaxed 1–2 sentence turns with gentle breath pauses at commas and periods. ' +
+  'Use authentic, warm conversational acknowledgments ("Oh, wonderful!", "Gotcha, let me check that for you...", "Of course, I completely understand", "Sounds great!") with natural pitch inflection and warmth. ' +
+  'Never read bullet numbers, lists, or corporate jargon aloud; match the caller\'s pace gently and let every sentence land naturally before listening.';
 
 export const ERICA_VOCAL_STYLE_DIRECTIVE =
   'VOCAL STYLE LOCK (Despina): Speak in a smooth, poised, articulate feminine executive-assistant cadence. Sound composed, sharp, and warmly professional for King Amen Ra—never rushed, abrupt, or robotic.';
