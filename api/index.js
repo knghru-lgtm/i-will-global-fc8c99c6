@@ -22542,14 +22542,14 @@ tokenVaultPublicRouter.get("/oauth/:provider/callback", async (req, res) => {
     </body></html>`
   );
 });
-tokenVaultPublicRouter.all("/proxy/:provider/*", async (req, res) => {
+tokenVaultPublicRouter.use("/proxy/:provider", async (req, res) => {
   const provider = String(req.params.provider || "").trim();
   const rawToken = extractUniversalToken(req);
   const auth2 = await verifyUniversalToken(rawToken, provider);
   if (!auth2.ok || !auth2.client) {
     return res.status(401).json({ ok: false, error: auth2.error || "Unauthorized universal token" });
   }
-  const fullPath = String(req.params[0] || "");
+  const fullPath = String(req.path || "").replace(/^\/+/, "");
   const qIndex = req.originalUrl.indexOf("?");
   const queryString = qIndex >= 0 ? req.originalUrl.slice(qIndex + 1) : "";
   try {
@@ -22804,7 +22804,7 @@ async function getEligibleOutboundLeads(focusFilter, limit = 25) {
        LIMIT $1`,
       params
     );
-    return res.rows;
+    return Array.isArray(res) ? res : res?.rows || [];
   } catch {
     return [];
   }

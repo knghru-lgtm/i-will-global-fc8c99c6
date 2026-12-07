@@ -71,8 +71,9 @@ tokenVaultPublicRouter.get('/oauth/:provider/callback', async (req: Request, res
 /**
  * ALL /api/vault/proxy/:provider/*
  * Universal Authenticated Proxy for services holding a scoped `iwg_univ_live_...` token
+ * Uses Express 5-safe `.use('/proxy/:provider', ...)` so any nested subpath works cleanly.
  */
-tokenVaultPublicRouter.all('/proxy/:provider/*', async (req: Request, res: Response) => {
+tokenVaultPublicRouter.use('/proxy/:provider', async (req: Request, res: Response) => {
   const provider = String(req.params.provider || '').trim();
   const rawToken = extractUniversalToken(req);
   const auth = await verifyUniversalToken(rawToken, provider);
@@ -80,7 +81,7 @@ tokenVaultPublicRouter.all('/proxy/:provider/*', async (req: Request, res: Respo
     return res.status(401).json({ ok: false, error: auth.error || 'Unauthorized universal token' });
   }
 
-  const fullPath = String(req.params[0] || '');
+  const fullPath = String(req.path || '').replace(/^\/+/, '');
   const qIndex = req.originalUrl.indexOf('?');
   const queryString = qIndex >= 0 ? req.originalUrl.slice(qIndex + 1) : '';
 

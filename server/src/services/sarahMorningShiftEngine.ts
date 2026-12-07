@@ -162,7 +162,7 @@ export async function getEligibleOutboundLeads(focusFilter?: string | null, limi
        LIMIT $1`,
       params
     );
-    return res.rows;
+    return Array.isArray(res) ? res : (res as any)?.rows || [];
   } catch {
     return [];
   }
