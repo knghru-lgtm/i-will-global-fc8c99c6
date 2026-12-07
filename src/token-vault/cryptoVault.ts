@@ -141,6 +141,12 @@ export async function logVaultAudit(entry: {
   }).catch(() => {});
 }
 
+function asRows<T = any>(res: any): T[] {
+  if (Array.isArray(res)) return res as T[];
+  if (Array.isArray(res?.rows)) return res.rows as T[];
+  return [];
+}
+
 export async function mintUniversalClientToken(params: {
   clientName: string;
   allowedProviders: string[];
@@ -148,14 +154,14 @@ export async function mintUniversalClientToken(params: {
   rotateIfExists?: boolean;
 }): Promise<{ rawToken: string | null; client: VaultClientRecord; alreadyExisted: boolean }> {
   const cleanName = String(params.clientName || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-');
-  const existing = await q('SELECT * FROM universal_api_clients WHERE client_name = $1 LIMIT 1', [cleanName]).catch(
-    () => ({ rows: [] as any[] })
+  const existingRows = asRows(
+    await q('SELECT * FROM universal_api_clients WHERE client_name = $1 LIMIT 1', [cleanName]).catch(() => [])
   );
 
-  if (existing.rows[0] && !params.rotateIfExists) {
+  if (existingRows[0] && !params.rotateIfExists) {
     return {
       rawToken: null,
-      client: existing.rows[0] as VaultClientRecord,
+      client: existingRows[0] as VaultClientRecord,
       alreadyExisted: true,
     };
   }
@@ -165,7 +171,7 @@ export async function mintUniversalClientToken(params: {
   const tokenHash = sha256Hex(rawToken);
   const providers = params.allowedProviders.length > 0 ? params.allowedProviders : ['*'];
 
-  if (existing.rows[0]) {
+  if (existingRows[0]) {
     await q(
       `UPDATE universal_api_clients
        SET token_prefix = $2, token_hash = $3, allowed_providers = $4::jsonb, role = $5, active = TRUE
@@ -185,18 +191,18 @@ export async function mintUniversalClientToken(params: {
     });
   }
 
-  const saved = await q('SELECT * FROM universal_api_clients WHERE client_name = $1 LIMIT 1', [cleanName]);
+  const savedRows = asRows(await q('SELECT * FROM universal_api_clients WHERE client_name = $1 LIMIT 1', [cleanName]));
   await logVaultAudit({
-    clientId: saved.rows[0]?.id,
+    clientId: savedRows[0]?.id,
     clientName: cleanName,
     provider: 'vault',
-    action: existing.rows[0] ? 'rotate_universal_token' : 'mint_universal_token',
+    action: existingRows[0] ? 'rotate_universal_token' : 'mint_universal_token',
     detail: `Scoped providers: ${providers.join(', ')}`,
   });
 
   return {
     rawToken,
-    client: saved.rows[0] as VaultClientRecord,
+    client: savedRows[0] as VaultClientRecord,
     alreadyExisted: false,
   };
 }
@@ -210,10 +216,10 @@ export async function verifyUniversalToken(
     return { ok: false, error: 'Invalid universal token format' };
   }
   const hash = sha256Hex(token);
-  const res = await q('SELECT * FROM universal_api_clients WHERE token_hash = $1 AND active = TRUE LIMIT 1', [hash]).catch(
-    () => ({ rows: [] as any[] })
+  const rows = asRows(
+    await q('SELECT * FROM universal_api_clients WHERE token_hash = $1 AND active = TRUE LIMIT 1', [hash]).catch(() => [])
   );
-  const client = res.rows[0] as VaultClientRecord | undefined;
+  const client = rows[0] as VaultClientRecord | undefined;
   if (!client) {
     return { ok: false, error: 'Universal token not found or revoked' };
   }
@@ -244,9 +250,9 @@ export async function storeProviderCredential(params: {
   hotSyncEnv?: boolean;
 }): Promise<void> {
   const enc = encryptJsonPayload(params.payload);
-  const existing = await q('SELECT provider FROM provider_credential_vault WHERE provider = $1 LIMIT 1', [
-    params.provider,
-  ]).catch(() => ({ rows: [] as any[] }));
+  const existingRows = asRows(
+    await q('SELECT provider FROM provider_credential_vault WHERE provider = $1 LIMIT 1', [params.provider]).catch(() => [])
+  );
 
   const reauth =
     params.reauthUrl !== undefined
@@ -255,7 +261,7 @@ export async function storeProviderCredential(params: {
         ? `${PUBLIC_VAULT_BASE_URL}/api/vault/oauth/${params.provider}/start`
         : null;
 
-  if (existing.rows[0]) {
+  if (existingRows[0]) {
     await q(
       `UPDATE provider_credential_vault
        SET display_name = $2, auth_type = $3, encrypted_payload = $4, iv_hex = $5, auth_tag_hex = $6,
@@ -302,10 +308,10 @@ export async function storeProviderCredential(params: {
 }
 
 export async function getProviderCredential(provider: string): Promise<DecryptedProviderRecord | null> {
-  const res = await q('SELECT * FROM provider_credential_vault WHERE provider = $1 LIMIT 1', [provider]).catch(() => ({
-    rows: [] as any[],
-  }));
-  const row = res.rows[0];
+  const rows = asRows(
+    await q('SELECT * FROM provider_credential_vault WHERE provider = $1 LIMIT 1', [provider]).catch(() => [])
+  );
+  const row = rows[0];
   if (!row) return null;
   try {
     const payload = decryptJsonPayload(row.encrypted_payload, row.iv_hex, row.auth_tag_hex);
@@ -330,25 +336,29 @@ export async function getProviderCredential(provider: string): Promise<Decrypted
 }
 
 export async function listProviderCredentialsMetadata(): Promise<any[]> {
-  const res = await q(
-    `SELECT provider, display_name, auth_type, scopes, expires_at, health_status,
-            last_verified_at, last_error, ai_diagnosis, reauth_url, updated_at
-     FROM provider_credential_vault
-     ORDER BY provider ASC`
-  ).catch(() => ({ rows: [] as any[] }));
-  return res.rows.map((r: any) => ({
+  const rows = asRows(
+    await q(
+      `SELECT provider, display_name, auth_type, scopes, expires_at, health_status,
+              last_verified_at, last_error, ai_diagnosis, reauth_url, updated_at
+       FROM provider_credential_vault
+       ORDER BY provider ASC`
+    ).catch(() => [])
+  );
+  return rows.map((r: any) => ({
     ...r,
     scopes: Array.isArray(r.scopes) ? r.scopes : JSON.parse(String(r.scopes || '[]')),
   }));
 }
 
 export async function listUniversalClients(): Promise<VaultClientRecord[]> {
-  const res = await q(
-    `SELECT id, client_name, token_prefix, allowed_providers, role, active, last_used_at, created_at
-     FROM universal_api_clients
-     ORDER BY created_at ASC`
-  ).catch(() => ({ rows: [] as any[] }));
-  return res.rows.map((r: any) => ({
+  const rows = asRows(
+    await q(
+      `SELECT id, client_name, token_prefix, allowed_providers, role, active, last_used_at, created_at
+       FROM universal_api_clients
+       ORDER BY created_at ASC`
+    ).catch(() => [])
+  );
+  return rows.map((r: any) => ({
     ...r,
     allowed_providers: Array.isArray(r.allowed_providers)
       ? r.allowed_providers

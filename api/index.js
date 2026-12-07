@@ -21810,15 +21810,20 @@ async function logVaultAudit(entry) {
   }).catch(() => {
   });
 }
+function asRows(res) {
+  if (Array.isArray(res)) return res;
+  if (Array.isArray(res?.rows)) return res.rows;
+  return [];
+}
 async function mintUniversalClientToken(params) {
   const cleanName = String(params.clientName || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-");
-  const existing = await q("SELECT * FROM universal_api_clients WHERE client_name = $1 LIMIT 1", [cleanName]).catch(
-    () => ({ rows: [] })
+  const existingRows = asRows(
+    await q("SELECT * FROM universal_api_clients WHERE client_name = $1 LIMIT 1", [cleanName]).catch(() => [])
   );
-  if (existing.rows[0] && !params.rotateIfExists) {
+  if (existingRows[0] && !params.rotateIfExists) {
     return {
       rawToken: null,
-      client: existing.rows[0],
+      client: existingRows[0],
       alreadyExisted: true
     };
   }
@@ -21826,7 +21831,7 @@ async function mintUniversalClientToken(params) {
   const tokenPrefix = rawToken.slice(0, 22);
   const tokenHash = sha256Hex(rawToken);
   const providers = params.allowedProviders.length > 0 ? params.allowedProviders : ["*"];
-  if (existing.rows[0]) {
+  if (existingRows[0]) {
     await q(
       `UPDATE universal_api_clients
        SET token_prefix = $2, token_hash = $3, allowed_providers = $4::jsonb, role = $5, active = TRUE
@@ -21845,17 +21850,17 @@ async function mintUniversalClientToken(params) {
       created_at: (/* @__PURE__ */ new Date()).toISOString()
     });
   }
-  const saved = await q("SELECT * FROM universal_api_clients WHERE client_name = $1 LIMIT 1", [cleanName]);
+  const savedRows = asRows(await q("SELECT * FROM universal_api_clients WHERE client_name = $1 LIMIT 1", [cleanName]));
   await logVaultAudit({
-    clientId: saved.rows[0]?.id,
+    clientId: savedRows[0]?.id,
     clientName: cleanName,
     provider: "vault",
-    action: existing.rows[0] ? "rotate_universal_token" : "mint_universal_token",
+    action: existingRows[0] ? "rotate_universal_token" : "mint_universal_token",
     detail: `Scoped providers: ${providers.join(", ")}`
   });
   return {
     rawToken,
-    client: saved.rows[0],
+    client: savedRows[0],
     alreadyExisted: false
   };
 }
@@ -21865,10 +21870,10 @@ async function verifyUniversalToken(rawToken, requiredProvider) {
     return { ok: false, error: "Invalid universal token format" };
   }
   const hash = sha256Hex(token);
-  const res = await q("SELECT * FROM universal_api_clients WHERE token_hash = $1 AND active = TRUE LIMIT 1", [hash]).catch(
-    () => ({ rows: [] })
+  const rows = asRows(
+    await q("SELECT * FROM universal_api_clients WHERE token_hash = $1 AND active = TRUE LIMIT 1", [hash]).catch(() => [])
   );
-  const client2 = res.rows[0];
+  const client2 = rows[0];
   if (!client2) {
     return { ok: false, error: "Universal token not found or revoked" };
   }
@@ -21882,11 +21887,11 @@ async function verifyUniversalToken(rawToken, requiredProvider) {
 }
 async function storeProviderCredential(params) {
   const enc = encryptJsonPayload(params.payload);
-  const existing = await q("SELECT provider FROM provider_credential_vault WHERE provider = $1 LIMIT 1", [
-    params.provider
-  ]).catch(() => ({ rows: [] }));
+  const existingRows = asRows(
+    await q("SELECT provider FROM provider_credential_vault WHERE provider = $1 LIMIT 1", [params.provider]).catch(() => [])
+  );
   const reauth = params.reauthUrl !== void 0 ? params.reauthUrl : params.authType === "oauth2" ? `${PUBLIC_VAULT_BASE_URL}/api/vault/oauth/${params.provider}/start` : null;
-  if (existing.rows[0]) {
+  if (existingRows[0]) {
     await q(
       `UPDATE provider_credential_vault
        SET display_name = $2, auth_type = $3, encrypted_payload = $4, iv_hex = $5, auth_tag_hex = $6,
@@ -21931,10 +21936,10 @@ async function storeProviderCredential(params) {
   }
 }
 async function getProviderCredential(provider) {
-  const res = await q("SELECT * FROM provider_credential_vault WHERE provider = $1 LIMIT 1", [provider]).catch(() => ({
-    rows: []
-  }));
-  const row = res.rows[0];
+  const rows = asRows(
+    await q("SELECT * FROM provider_credential_vault WHERE provider = $1 LIMIT 1", [provider]).catch(() => [])
+  );
+  const row = rows[0];
   if (!row) return null;
   try {
     const payload = decryptJsonPayload(row.encrypted_payload, row.iv_hex, row.auth_tag_hex);
@@ -21958,24 +21963,28 @@ async function getProviderCredential(provider) {
   }
 }
 async function listProviderCredentialsMetadata() {
-  const res = await q(
-    `SELECT provider, display_name, auth_type, scopes, expires_at, health_status,
-            last_verified_at, last_error, ai_diagnosis, reauth_url, updated_at
-     FROM provider_credential_vault
-     ORDER BY provider ASC`
-  ).catch(() => ({ rows: [] }));
-  return res.rows.map((r) => ({
+  const rows = asRows(
+    await q(
+      `SELECT provider, display_name, auth_type, scopes, expires_at, health_status,
+              last_verified_at, last_error, ai_diagnosis, reauth_url, updated_at
+       FROM provider_credential_vault
+       ORDER BY provider ASC`
+    ).catch(() => [])
+  );
+  return rows.map((r) => ({
     ...r,
     scopes: Array.isArray(r.scopes) ? r.scopes : JSON.parse(String(r.scopes || "[]"))
   }));
 }
 async function listUniversalClients() {
-  const res = await q(
-    `SELECT id, client_name, token_prefix, allowed_providers, role, active, last_used_at, created_at
-     FROM universal_api_clients
-     ORDER BY created_at ASC`
-  ).catch(() => ({ rows: [] }));
-  return res.rows.map((r) => ({
+  const rows = asRows(
+    await q(
+      `SELECT id, client_name, token_prefix, allowed_providers, role, active, last_used_at, created_at
+       FROM universal_api_clients
+       ORDER BY created_at ASC`
+    ).catch(() => [])
+  );
+  return rows.map((r) => ({
     ...r,
     allowed_providers: Array.isArray(r.allowed_providers) ? r.allowed_providers : JSON.parse(String(r.allowed_providers || '["*"]'))
   }));
@@ -22601,14 +22610,13 @@ tokenVaultAdminRouter.get("/overview", async (_req, res) => {
   try {
     const providers = await listProviderCredentialsMetadata();
     const clients2 = await listUniversalClients();
-    const audits = await q("SELECT * FROM universal_token_audit_log ORDER BY created_at DESC LIMIT 30").catch(() => ({
-      rows: []
-    }));
+    const auditsRaw = await q("SELECT * FROM universal_token_audit_log ORDER BY created_at DESC LIMIT 30").catch(() => []);
+    const audits = Array.isArray(auditsRaw) ? auditsRaw : auditsRaw?.rows || [];
     return res.json({
       ok: true,
       providers,
       clients: clients2,
-      audits: audits.rows,
+      audits,
       oauthCallbacks: OAUTH_CALLBACK_DOCS
     });
   } catch (err) {

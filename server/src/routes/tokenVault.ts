@@ -144,14 +144,13 @@ tokenVaultAdminRouter.get('/overview', async (_req: Request, res: Response) => {
   try {
     const providers = await listProviderCredentialsMetadata();
     const clients = await listUniversalClients();
-    const audits = await q('SELECT * FROM universal_token_audit_log ORDER BY created_at DESC LIMIT 30').catch(() => ({
-      rows: [] as any[],
-    }));
+    const auditsRaw = await q('SELECT * FROM universal_token_audit_log ORDER BY created_at DESC LIMIT 30').catch(() => []);
+    const audits = Array.isArray(auditsRaw) ? auditsRaw : (auditsRaw as any)?.rows || [];
     return res.json({
       ok: true,
       providers,
       clients,
-      audits: audits.rows,
+      audits,
       oauthCallbacks: OAUTH_CALLBACK_DOCS,
     });
   } catch (err: any) {
