@@ -21887,50 +21887,40 @@ async function verifyUniversalToken(rawToken, requiredProvider) {
 }
 async function storeProviderCredential(params) {
   const enc = encryptJsonPayload(params.payload);
-  const existingRows = asRows(
-    await q("SELECT provider FROM provider_credential_vault WHERE provider = $1 LIMIT 1", [params.provider]).catch(() => [])
-  );
   const reauth = params.reauthUrl !== void 0 ? params.reauthUrl : params.authType === "oauth2" ? `${PUBLIC_VAULT_BASE_URL}/api/vault/oauth/${params.provider}/start` : null;
-  if (existingRows[0]) {
-    await q(
-      `UPDATE provider_credential_vault
-       SET display_name = $2, auth_type = $3, encrypted_payload = $4, iv_hex = $5, auth_tag_hex = $6,
-           scopes = $7::jsonb, expires_at = $8, health_status = $9, last_verified_at = now(),
-           last_error = $10, ai_diagnosis = $11, reauth_url = $12, updated_at = now()
-       WHERE provider = $1`,
-      [
-        params.provider,
-        params.displayName,
-        params.authType,
-        enc.encrypted_payload,
-        enc.iv_hex,
-        enc.auth_tag_hex,
-        JSON.stringify(params.scopes || []),
-        params.expiresAt || null,
-        params.healthStatus || "healthy",
-        params.lastError || null,
-        params.aiDiagnosis || null,
-        reauth
-      ]
-    );
-  } else {
-    await insert("provider_credential_vault", {
-      provider: params.provider,
-      display_name: params.displayName,
-      auth_type: params.authType,
-      encrypted_payload: enc.encrypted_payload,
-      iv_hex: enc.iv_hex,
-      auth_tag_hex: enc.auth_tag_hex,
-      scopes: JSON.stringify(params.scopes || []),
-      expires_at: params.expiresAt || null,
-      health_status: params.healthStatus || "healthy",
-      last_verified_at: (/* @__PURE__ */ new Date()).toISOString(),
-      last_error: params.lastError || null,
-      ai_diagnosis: params.aiDiagnosis || null,
-      reauth_url: reauth,
-      updated_at: (/* @__PURE__ */ new Date()).toISOString()
-    });
-  }
+  await q(
+    `INSERT INTO provider_credential_vault
+       (provider, display_name, auth_type, encrypted_payload, iv_hex, auth_tag_hex, scopes, expires_at, health_status, last_verified_at, last_error, ai_diagnosis, reauth_url, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,now(),$10,$11,$12,now())
+     ON CONFLICT (provider) DO UPDATE SET
+       display_name = EXCLUDED.display_name,
+       auth_type = EXCLUDED.auth_type,
+       encrypted_payload = EXCLUDED.encrypted_payload,
+       iv_hex = EXCLUDED.iv_hex,
+       auth_tag_hex = EXCLUDED.auth_tag_hex,
+       scopes = EXCLUDED.scopes,
+       expires_at = EXCLUDED.expires_at,
+       health_status = EXCLUDED.health_status,
+       last_verified_at = now(),
+       last_error = EXCLUDED.last_error,
+       ai_diagnosis = EXCLUDED.ai_diagnosis,
+       reauth_url = EXCLUDED.reauth_url,
+       updated_at = now()`,
+    [
+      params.provider,
+      params.displayName,
+      params.authType,
+      enc.encrypted_payload,
+      enc.iv_hex,
+      enc.auth_tag_hex,
+      JSON.stringify(params.scopes || []),
+      params.expiresAt || null,
+      params.healthStatus || "healthy",
+      params.lastError || null,
+      params.aiDiagnosis || null,
+      reauth
+    ]
+  );
   if (params.hotSyncEnv) {
     hotSyncProviderToEnv(params.provider, params.payload);
   }
