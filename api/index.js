@@ -10625,11 +10625,11 @@ import express from "express";
 import cors from "cors";
 import http from "node:http";
 import net from "node:net";
-import os from "node:os";
+import os2 from "node:os";
 import { WebSocketServer } from "ws";
 import { existsSync as existsSync7, readFileSync as readFileSync7 } from "node:fs";
-import path17 from "node:path";
-import { fileURLToPath as fileURLToPath12 } from "node:url";
+import path20 from "node:path";
+import { fileURLToPath as fileURLToPath13 } from "node:url";
 
 // server/src/routes/records.ts
 init_db();
@@ -22666,13 +22666,9 @@ tokenVaultAdminRouter.post("/refresh-now", async (_req, res) => {
   }
 });
 
-// server/src/routes/universalVaultV1.ts
-init_config();
+// server/src/routes/opsControl.ts
 init_db();
 import { Router as Router12 } from "express";
-import crypto17 from "node:crypto";
-import jwt3 from "jsonwebtoken";
-import bcrypt3 from "bcryptjs";
 
 // src/universal-vault/envelopeCrypto.ts
 init_db();
@@ -22997,16 +22993,1478 @@ async function verifyTenantUniversalToken(rawToken) {
   };
 }
 
-// src/universal-vault/keyPool.ts
+// src/ops/telemetryService.ts
+init_db();
+import os from "node:os";
+import fs11 from "node:fs";
+import path17 from "node:path";
+import { exec } from "node:child_process";
+import { promisify as promisify4 } from "node:util";
+import { fileURLToPath as fileURLToPath12 } from "node:url";
+var execAsync = promisify4(exec);
+var __dirname10 = path17.dirname(fileURLToPath12(import.meta.url));
+var OPS_REPO_ROOT = path17.basename(__dirname10) === "api" ? path17.resolve(__dirname10, "..") : path17.resolve(__dirname10, "..", "..");
+var IS_LINUX = process.platform === "linux";
+function kingExecEnv() {
+  const uid2 = typeof process.getuid === "function" ? process.getuid() : 1001;
+  return {
+    ...process.env,
+    HOME: IS_LINUX ? "/home/king" : process.env.HOME,
+    XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${uid2}`
+  };
+}
+async function safeExec(cmd, timeout = 4e3) {
+  if (!IS_LINUX) return { ok: false, stdout: "" };
+  try {
+    const { stdout } = await execAsync(cmd, { timeout, env: kingExecEnv() });
+    return { ok: true, stdout: stdout.trim() };
+  } catch (err) {
+    return { ok: false, stdout: String(err?.stdout || "").trim() };
+  }
+}
+function getTodayDateMst2() {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Phoenix",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(/* @__PURE__ */ new Date());
+  const y = parts.find((p) => p.type === "year")?.value || "2026";
+  const m = parts.find((p) => p.type === "month")?.value || "12";
+  const d = parts.find((p) => p.type === "day")?.value || "07";
+  return `${y}-${m}-${d}`;
+}
+async function collectMissionControlTelemetry() {
+  const startedAt = Date.now();
+  const totalMemMb = Math.round(os.totalmem() / (1024 * 1024));
+  const freeMemMb = Math.round(os.freemem() / (1024 * 1024));
+  const usedMemMb = totalMemMb - freeMemMb;
+  const cpuCount = Math.max(1, os.cpus().length);
+  const load1m = os.loadavg()[0] || 0;
+  const cpuLoadPct = Math.min(100, Math.round(load1m / cpuCount * 100));
+  const [
+    diskRes,
+    xvfbRes,
+    caddyRes,
+    pgSysRes,
+    overlordSysRes,
+    pm2Res,
+    sinksRes,
+    sourcesRes,
+    sinkInputsRes,
+    sourceOutputsRes,
+    overlordHttp,
+    sarahDeepHttp
+  ] = await Promise.all([
+    safeExec("df -P / | awk 'NR==2 {print $5}'"),
+    safeExec('pgrep -f "Xvfb :99"'),
+    safeExec("systemctl is-active caddy"),
+    safeExec("systemctl is-active postgresql"),
+    safeExec("systemctl is-active iwg-overlord"),
+    safeExec("pm2 jlist", 5e3),
+    safeExec("pactl list short sinks 2>/dev/null"),
+    safeExec("pactl list short sources 2>/dev/null"),
+    safeExec("pactl list short sink-inputs 2>/dev/null"),
+    safeExec("pactl list short source-outputs 2>/dev/null"),
+    fetch("http://127.0.0.1:4999/", { signal: AbortSignal.timeout(2500) }).then((r) => r.json()).catch(() => null),
+    fetch("http://127.0.0.1:4098/health/deep", { signal: AbortSignal.timeout(2500) }).then((r) => r.json()).catch(() => null)
+  ]);
+  const diskUsagePct = Number(String(diskRes.stdout || "0").replace(/[^0-9]/g, "")) || 0;
+  let pm2Apps = [];
+  try {
+    const parsed = JSON.parse(pm2Res.stdout || "[]");
+    if (Array.isArray(parsed)) {
+      pm2Apps = parsed.map((p) => ({
+        id: p.pm_id,
+        name: p.name,
+        status: p.pm2_env?.status || "unknown",
+        pid: p.pid || 0,
+        restarts: Number(p.pm2_env?.restart_time || 0),
+        uptimeSec: p.pm2_env?.pm_uptime ? Math.max(0, Math.round((Date.now() - Number(p.pm2_env.pm_uptime)) / 1e3)) : 0,
+        cpuPct: Number(p.monit?.cpu || 0),
+        memMb: Math.round(Number(p.monit?.memory || 0) / (1024 * 1024))
+      }));
+    }
+  } catch {
+  }
+  const sinks = sinksRes.stdout ? sinksRes.stdout.split(/\r?\n/).filter(Boolean) : [];
+  const sources = sourcesRes.stdout ? sourcesRes.stdout.split(/\r?\n/).filter(Boolean) : [];
+  const sinkInputs = sinkInputsRes.stdout ? sinkInputsRes.stdout.split(/\r?\n/).filter(Boolean) : [];
+  const sourceOutputs = sourceOutputsRes.stdout ? sourceOutputsRes.stdout.split(/\r?\n/).filter(Boolean) : [];
+  const pulseAudio = {
+    gv_speaker: sinks.some((l) => /\bgv_speaker\b/.test(l)),
+    gv_mic_sink: sinks.some((l) => /\bgv_mic_sink\b/.test(l)),
+    sarah_virtual_mic: sources.some((l) => /\bsarah_virtual_mic\b/.test(l)),
+    activeSinkInputs: sinkInputs.length,
+    activeSourceOutputs: sourceOutputs.length,
+    ok: sinks.some((l) => /\bgv_speaker\b/.test(l)) && sinks.some((l) => /\bgv_mic_sink\b/.test(l)) && sources.some((l) => /\bsarah_virtual_mic\b/.test(l))
+  };
+  const todayMst = getTodayDateMst2();
+  const [
+    callsToday,
+    apptsToday,
+    socialPostsToday,
+    eternalTokensRes,
+    keyPoolRes,
+    shiftDirectiveRes,
+    dailyPhotosRes,
+    recentAuditsRes
+  ] = await Promise.all([
+    q("SELECT COUNT(*)::int AS cnt FROM activities WHERE type = 'call' AND created_at >= date_trunc('day', now())").catch(() => [{ cnt: 0 }]),
+    q("SELECT COUNT(*)::int AS cnt FROM activities WHERE type = 'appointment' AND created_at >= date_trunc('day', now())").catch(() => [{ cnt: 0 }]),
+    q("SELECT COUNT(*)::int AS cnt FROM social_campaigns_posts WHERE created_at >= date_trunc('day', now())").catch(() => [{ cnt: 0 }]),
+    q("SELECT label, token_prefix, is_eternal, unlimited_quota FROM vault_universal_tokens WHERE active = TRUE ORDER BY created_at DESC LIMIT 15").catch(() => []),
+    q("SELECT id, provider, label, rpm_limit, total_calls, failover_count, status FROM vault_upstream_key_pool ORDER BY provider, priority").catch(() => []),
+    q("SELECT * FROM sarah_shift_directives WHERE shift_date = $1 LIMIT 1", [todayMst]).catch(() => []),
+    q("SELECT COUNT(*)::int AS cnt FROM iwg_generated_media_assets WHERE created_date = $1", [todayMst]).catch(() => [{ cnt: 0 }]),
+    q("SELECT * FROM ops_service_audit_log ORDER BY created_at DESC LIMIT 20").catch(() => [])
+  ]);
+  let queuedToday = 0;
+  let publishedFbToday = 0;
+  let publishedIgToday = 0;
+  try {
+    const qFile = path17.join(OPS_REPO_ROOT, "server", "data", "social_queue", `queue-${todayMst}.json`);
+    if (fs11.existsSync(qFile)) {
+      const qData = JSON.parse(fs11.readFileSync(qFile, "utf8"));
+      const list = Array.isArray(qData?.posts) ? qData.posts : [];
+      queuedToday = list.length;
+      publishedFbToday = list.filter((p) => p.facebook_post_id || p.status === "published").length;
+      publishedIgToday = list.filter((p) => p.instagram_media_id || p.status === "published").length;
+    }
+  } catch {
+  }
+  const allCoreOnline = pm2Apps.length === 0 || ["sarah-server", "iwg-social-scheduler"].every((n) => pm2Apps.some((a) => a.name === n && a.status === "online"));
+  const globalStatus = allCoreOnline && (!IS_LINUX || pulseAudio.ok && overlordSysRes.stdout === "active") ? "ALL SYSTEMS NOMINAL" : "AUTO-HEALING";
+  return {
+    ok: true,
+    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+    todayMst,
+    collectionMs: Date.now() - startedAt,
+    globalStatus,
+    host: {
+      hostname: os.hostname(),
+      platform: process.platform,
+      uptimeSec: Math.round(os.uptime()),
+      cpuLoadPct,
+      loadAvg1m: Number(load1m.toFixed(2)),
+      ramUsedMb: usedMemMb,
+      ramFreeMb: freeMemMb,
+      ramTotalMb: totalMemMb,
+      ramUsedPct: Math.round(usedMemMb / Math.max(1, totalMemMb) * 100),
+      diskUsagePct,
+      xvfb99: IS_LINUX ? xvfbRes.ok && Boolean(xvfbRes.stdout) ? "active" : "stopped" : "n/a",
+      caddy: IS_LINUX ? caddyRes.stdout || "unknown" : "n/a",
+      postgresql: IS_LINUX ? pgSysRes.stdout || "embedded-pglite" : "embedded-pglite",
+      iwgOverlordService: IS_LINUX ? overlordSysRes.stdout || "unknown" : "n/a"
+    },
+    overlord: overlordHttp,
+    pm2Apps,
+    voiceAndAudio: {
+      sarahLine: "(480) 331-9455",
+      ericaLine: "(602) 456-9681",
+      sarahVoiceLock: "Vindemiatrix",
+      ericaVoiceLock: "Despina",
+      pulseAudio,
+      sarahDeep: sarahDeepHttp,
+      callsToday: Number(asRows2(callsToday)[0]?.cnt || 0),
+      appointmentsToday: Number(asRows2(apptsToday)[0]?.cnt || 0),
+      shiftDirective: asRows2(shiftDirectiveRes)[0] || {
+        shift_date: todayMst,
+        shift_approved: true,
+        paused: false,
+        start_time_mst: "09:30"
+      }
+    },
+    mediaAndVault: {
+      facebookPageId: "107201877374484",
+      instagramAccountId: "17841422862447554",
+      queuedToday,
+      publishedFbToday,
+      publishedIgToday,
+      socialPostsDbToday: Number(asRows2(socialPostsToday)[0]?.cnt || 0),
+      daily65PlusPhotosToday: Number(asRows2(dailyPhotosRes)[0]?.cnt || 0),
+      eternalTokens: asRows2(eternalTokensRes),
+      keyPool: asRows2(keyPoolRes)
+    },
+    recentAudits: asRows2(recentAuditsRes)
+  };
+}
+
+// src/ops/serviceController.ts
+init_db();
+import crypto14 from "node:crypto";
+import fs13 from "node:fs";
+import path18 from "node:path";
+import { exec as exec2 } from "node:child_process";
+import { promisify as promisify5 } from "node:util";
+import WebSocket from "ws";
+
+// src/universal-vault/refresherWorker.ts
 init_db();
 import crypto12 from "node:crypto";
+var GRAPH_FB3 = "https://graph.facebook.com/v21.0";
+async function runTenantScopeDoctor(params) {
+  const signedToken = crypto12.randomBytes(20).toString("hex");
+  const reconnectUrl = `${PUBLIC_CLOUD_BASE_URL}/vault/reconnect/${signedToken}`;
+  let diagnosis = `Provider "${params.provider}" returned HTTP ${params.statusCode}: ${params.errorMessage}. Click the 1-click reconnect link to restore permissions.`;
+  let missingScope = "reauthorization_required";
+  const geminiKey = String(process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || "").trim();
+  if (geminiKey) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
+          geminiKey
+        )}`,
+        {
+          method: "POST",
+          signal: AbortSignal.timeout(12e3),
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  {
+                    text: `You are an OAuth2 & API Scope Doctor for a Multi-Tenant SaaS Token Vault.
+Provider: "${params.provider}" | HTTP Status: ${params.statusCode} | Error: "${params.errorMessage}"
+Return STRICT JSON: {"missingScope": "exact_scope_or_reason", "diagnosis": "1 crisp plain-English fix sentence"}`
+                  }
+                ]
+              }
+            ],
+            generationConfig: { responseMimeType: "application/json" }
+          })
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (res.ok && raw) {
+        const p = JSON.parse(raw);
+        if (p.diagnosis) diagnosis = String(p.diagnosis);
+        if (p.missingScope) missingScope = String(p.missingScope);
+      }
+    } catch {
+    }
+  }
+  await q(
+    `UPDATE vault_provider_connections
+     SET health_status = 'needs_reauth', last_error = $2, ai_diagnosis = $3, reconnect_token = $4, updated_at = now()
+     WHERE id = $1`,
+    [params.connectionId, params.errorMessage.slice(0, 400), diagnosis, signedToken]
+  ).catch(() => {
+  });
+  return { diagnosis, missingScope, reconnectUrl };
+}
+async function refreshTenantOAuthConnection(tenantId, provider) {
+  const conn = await getDecryptedTenantConnection(tenantId, provider);
+  if (!conn?.secret?.refresh_token) return false;
+  const clientId = String(conn.secret.client_id || process.env.GOOGLE_CLIENT_ID || "");
+  const clientSecret = String(conn.secret.client_secret || process.env.GOOGLE_CLIENT_SECRET || "");
+  if (!clientId || !clientSecret) return false;
+  try {
+    const res = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      signal: AbortSignal.timeout(12e3),
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        refresh_token: String(conn.secret.refresh_token),
+        grant_type: "refresh_token"
+      }).toString()
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.access_token) {
+      await runTenantScopeDoctor({
+        tenantId,
+        connectionId: conn.id,
+        provider,
+        statusCode: res.status,
+        errorMessage: data?.error_description || data?.error || "Refresh token rejected"
+      });
+      return false;
+    }
+    const expiresAt = new Date(Date.now() + Number(data.expires_in || 3500) * 1e3).toISOString();
+    await upsertTenantConnection({
+      tenantId,
+      provider,
+      displayName: conn.display_name,
+      authType: "oauth2",
+      baseUrl: conn.base_url,
+      secretPayload: {
+        ...conn.secret,
+        access_token: String(data.access_token),
+        refresh_token: String(data.refresh_token || conn.secret.refresh_token)
+      },
+      scopes: conn.scopes,
+      expiresAt,
+      healthStatus: "healthy",
+      hotSyncIfInternalRoot: true
+    });
+    return true;
+  } catch (err) {
+    await runTenantScopeDoctor({
+      tenantId,
+      connectionId: conn.id,
+      provider,
+      statusCode: 500,
+      errorMessage: err?.message || "Refresh network error"
+    });
+    return false;
+  }
+}
+var workerStarted = false;
+var lastDailyProbeMs = 0;
+async function runMultiTenantRefreshCycle() {
+  const rows = asRows2(
+    await q("SELECT id, tenant_id, provider, auth_type, expires_at FROM vault_provider_connections").catch(() => [])
+  );
+  let refreshed = 0;
+  const runDailyProbe = Date.now() - lastDailyProbeMs > 24 * 60 * 60 * 1e3;
+  if (runDailyProbe) lastDailyProbeMs = Date.now();
+  for (const r of rows) {
+    if (r.auth_type !== "oauth2") continue;
+    if (r.provider === "google_workspace" || r.provider === "youtube") {
+      const expMs = r.expires_at ? new Date(r.expires_at).getTime() : 0;
+      if (expMs > 0 && expMs - Date.now() < 30 * 60 * 1e3) {
+        if (await refreshTenantOAuthConnection(r.tenant_id, r.provider)) refreshed += 1;
+      }
+    } else if (runDailyProbe && (r.provider === "meta" || r.provider === "instagram")) {
+      const conn = await getDecryptedTenantConnection(r.tenant_id, r.provider);
+      const token = conn?.secret?.access_token;
+      if (!token) continue;
+      try {
+        const res = await fetch(`${GRAPH_FB3}/me?fields=id,name&access_token=${encodeURIComponent(token)}`, {
+          signal: AbortSignal.timeout(1e4)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data?.error) {
+          await runTenantScopeDoctor({
+            tenantId: r.tenant_id,
+            connectionId: r.id,
+            provider: r.provider,
+            statusCode: res.status || 401,
+            errorMessage: data?.error?.message || "Meta daily probe failed"
+          });
+        } else {
+          await q("UPDATE vault_provider_connections SET health_status = 'healthy', last_verified_at = now(), last_error = NULL WHERE id = $1", [
+            r.id
+          ]).catch(() => {
+          });
+        }
+      } catch {
+      }
+    }
+  }
+  return { checked: rows.length, refreshed };
+}
+function startMultiTenantRefresherWorker() {
+  if (workerStarted || process.env.NODE_ENV === "test") return;
+  workerStarted = true;
+  console.log("[Universal Vault v1] Started 10-minute Multi-Tenant Auto-Refresher & AI Scope Doctor.");
+  setInterval(() => {
+    void runMultiTenantRefreshCycle().catch(
+      (err) => console.error("[Universal Vault v1] Refresher error:", err?.message || err)
+    );
+  }, 10 * 60 * 1e3);
+}
+
+// server/src/services/sarahMorningShiftEngine.ts
+init_db();
+import fs12 from "node:fs";
+import crypto13 from "node:crypto";
+
+// src/audio/sarahRealtimeSupervisor.ts
+var FORBIDDEN_POST_ENROLLMENT_REGEX = /\bAEP\b|Annual Enrollment Period|December 7\s+deadline|Open Enrollment\s+rush/i;
+var SarahRealtimeSupervisor = class {
+  static inspectUtterance(text) {
+    const raw = String(text || "");
+    const match = raw.match(FORBIDDEN_POST_ENROLLMENT_REGEX);
+    if (!match) {
+      return { compliant: true, sanitizedText: raw };
+    }
+    const sanitizedText = raw.replace(/\bAEP\b/gi, "complimentary plan review").replace(/Annual Enrollment Period/gi, "complimentary plan and benefit review").replace(/December 7\s+deadline/gi, "year-round benefit review").replace(/Open Enrollment\s+rush/gi, "busy enrollment season");
+    return {
+      compliant: false,
+      violation: `Forbidden expired-window phrase detected: "${match[0]}"`,
+      whisperCorrection: "SUPERVISOR WHISPER CORRECTION: Do NOT mention expired enrollment deadlines. Immediately pivot smoothly to our Complimentary Plan & Benefit Review\u2014verifying doctors, activating extra benefits, and comparing 104+ carriers with zero pressure.",
+      sanitizedText
+    };
+  }
+};
+
+// server/src/services/sarahMorningShiftEngine.ts
+var MORNING_BRIEF_JSON_PATH = "/var/log/iwg-overlord/morning-brief.json";
+var DEFAULT_OWNER_PHONE = "+16024569681";
+var SARAH_DAEMON_HEALTH_URL = "http://127.0.0.1:4098/health/deep";
+function getKingOwnerPhone() {
+  return String(process.env.KING_OWNER_PHONE || process.env.OWNER_PHONE || DEFAULT_OWNER_PHONE).trim();
+}
+function getPhoenixDateAndMinutes() {
+  const now = /* @__PURE__ */ new Date();
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Phoenix",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    weekday: "short",
+    hour12: false,
+    hour: "2-digit",
+    minute: "2-digit"
+  }).formatToParts(now);
+  const y = parts.find((p) => p.type === "year")?.value || "2026";
+  const m = parts.find((p) => p.type === "month")?.value || "12";
+  const d = parts.find((p) => p.type === "day")?.value || "06";
+  const h = Number(parts.find((p) => p.type === "hour")?.value || 0) % 24;
+  const min = Number(parts.find((p) => p.type === "minute")?.value || 0);
+  const dayOfWeek = parts.find((p) => p.type === "weekday")?.value || "Mon";
+  return { dateMst: `${y}-${m}-${d}`, minutes: h * 60 + min, dayOfWeek };
+}
+function parseHhMmToMinutes(hhmm) {
+  const m = String(hhmm || "09:30").match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return 9 * 60 + 30;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+function readMorningBriefFile() {
+  try {
+    if (fs12.existsSync(MORNING_BRIEF_JSON_PATH)) {
+      return JSON.parse(fs12.readFileSync(MORNING_BRIEF_JSON_PATH, "utf8"));
+    }
+  } catch {
+  }
+  return null;
+}
+async function getOrCreateShiftDirective(dateMst) {
+  const targetDate = dateMst || getPhoenixDateAndMinutes().dateMst;
+  try {
+    const res = await q("SELECT * FROM sarah_shift_directives WHERE shift_date = $1 LIMIT 1", [targetDate]);
+    if (res.rows[0]) return res.rows[0];
+    await insert("sarah_shift_directives", {
+      shift_date: targetDate,
+      shift_approved: true,
+      paused: false,
+      start_time_mst: "09:30",
+      focus_filter: null,
+      king_notes: null,
+      briefing_call_status: "pending",
+      briefing_attempts: 0,
+      updated_at: (/* @__PURE__ */ new Date()).toISOString()
+    }).catch(() => {
+    });
+  } catch {
+  }
+  return {
+    shift_date: targetDate,
+    shift_approved: true,
+    paused: false,
+    start_time_mst: "09:30",
+    focus_filter: null,
+    king_notes: null,
+    briefing_call_status: "pending",
+    briefing_attempts: 0
+  };
+}
+async function setOutboundShiftDirective(params) {
+  const current = await getOrCreateShiftDirective(params.shift_date);
+  const next = {
+    ...current,
+    shift_approved: params.shift_approved !== void 0 ? Boolean(params.shift_approved) : current.shift_approved,
+    paused: params.paused !== void 0 ? Boolean(params.paused) : current.paused,
+    start_time_mst: params.start_time_mst ? String(params.start_time_mst).slice(0, 5) : current.start_time_mst,
+    focus_filter: params.focus_filter !== void 0 ? params.focus_filter : current.focus_filter,
+    king_notes: params.king_notes !== void 0 ? params.king_notes : current.king_notes,
+    briefing_call_status: params.briefing_call_status || current.briefing_call_status
+  };
+  await q(
+    `UPDATE sarah_shift_directives
+     SET shift_approved = $2, paused = $3, start_time_mst = $4, focus_filter = $5,
+         king_notes = $6, briefing_call_status = $7, updated_at = now()
+     WHERE shift_date = $1`,
+    [
+      next.shift_date,
+      next.shift_approved,
+      next.paused,
+      next.start_time_mst,
+      next.focus_filter,
+      next.king_notes,
+      next.briefing_call_status
+    ]
+  ).catch(() => {
+  });
+  return next;
+}
+async function getEligibleOutboundLeads(focusFilter, limit = 25) {
+  try {
+    const filterSql = focusFilter ? `AND (LOWER(COALESCE(state,'')) LIKE $2 OR LOWER(COALESCE(notes,'')) LIKE $2 OR LOWER(COALESCE(source,'')) LIKE $2)` : "";
+    const params = [limit];
+    if (focusFilter) params.push(`%${focusFilter.toLowerCase()}%`);
+    const res = await q(
+      `SELECT id, first_name, last_name, phone, state, status, notes
+       FROM leads
+       WHERE phone IS NOT NULL AND length(trim(phone)) >= 10
+         AND COALESCE(LOWER(status), 'new') NOT IN ('dnc', 'do_not_call', 'booked', 'appointment_set', 'closed_won', 'unqualified')
+         AND id NOT IN (
+           SELECT COALESCE(lead_id, '') FROM sarah_call_audits
+           WHERE created_at > now() - interval '48 hours' AND lead_id IS NOT NULL
+         )
+         ${filterSql}
+       ORDER BY created_at DESC
+       LIMIT $1`,
+      params
+    );
+    return Array.isArray(res) ? res : res?.rows || [];
+  } catch {
+    return [];
+  }
+}
+async function buildExecutiveMorningBriefingPrompt() {
+  const brief = readMorningBriefFile();
+  let inboundCalls = Number(brief?.overnight?.inboundCalls || 0);
+  let newLeads = Number(brief?.overnight?.newLeads || 0);
+  let queuedProspects = Number(brief?.checks?.eligibleOutboundQueue || 0);
+  try {
+    const inb = await q("SELECT COUNT(*)::int AS cnt FROM activities WHERE type = 'call' AND created_at > now() - interval '18 hours'");
+    inboundCalls = Math.max(inboundCalls, Number(inb.rows?.[0]?.cnt || 0));
+    const nl = await q("SELECT COUNT(*)::int AS cnt FROM leads WHERE created_at > now() - interval '18 hours'");
+    newLeads = Math.max(newLeads, Number(nl.rows?.[0]?.cnt || 0));
+    const eligible = await getEligibleOutboundLeads(null, 500);
+    queuedProspects = Math.max(queuedProspects, eligible.length);
+  } catch {
+  }
+  const autoHeals = Array.isArray(brief?.autoHeals) ? brief.autoHeals : [];
+  const healthNote = autoHeals.length > 0 ? `all voice, calendar, database, and social systems are green after auto-healing ${autoHeals.length} item${autoHeals.length > 1 ? "s" : ""}` : "all voice, calendar, database, and social systems are green";
+  const rawOpening = `Good morning! This is Sarah reporting for work. Overlord completed the 8:30 AM system sweep and ${healthNote}. Overnight we handled ${inboundCalls} inbound calls and captured ${newLeads} new leads, and I have ${queuedProspects} prospects queued for complimentary plan and benefit review calls\u2014making sure they get all the benefits they deserve while keeping their doctors\u2014starting at 9:30 AM. Would you like me to roll right on schedule at 9:30, or do you have any special instructions for today?`;
+  const supervised = SarahRealtimeSupervisor.inspectUtterance(rawOpening);
+  const systemInstruction = `You are Sarah (Vindemiatrix female voice), calling King Amen Ra for your 8:55 AM MST executive report-to-work briefing from (480) 331-9455.
+OPENING BRIEFING:
+"${supervised.sanitizedText}"
+
+TOOL INSTRUCTIONS:
+- Listen carefully to King's verbal response and call set_outbound_shift_directive immediately:
+  * If King approves ("go ahead", "roll at 9:30", "looks good") -> { shift_approved: true, paused: false, start_time_mst: "09:30" }
+  * If King asks to pause ("pause outbound today", "hold off") -> { shift_approved: false, paused: true }
+  * If King adjusts time ("start at 10:00 AM") -> { shift_approved: true, paused: false, start_time_mst: "10:00" }
+  * If King sets a focus ("focus on Phoenix leads first") -> { shift_approved: true, paused: false, focus_filter: "Phoenix" }
+- If voicemail answers, leave the crisp briefing clearly, confirm we will roll on schedule at 9:30 AM unless paused in the CRM, and end warmly.`;
+  return {
+    systemInstruction,
+    openingScript: supervised.sanitizedText,
+    metrics: { inboundCalls, newLeads, queuedProspects, autoHealsCount: autoHeals.length }
+  };
+}
+async function isInboundCallActiveOnSarah() {
+  try {
+    const controller = new AbortController();
+    const t = setTimeout(() => controller.abort(), 3e3);
+    const res = await fetch(SARAH_DAEMON_HEALTH_URL, { signal: controller.signal });
+    clearTimeout(t);
+    const data = await res.json().catch(() => ({}));
+    return Boolean(data?.activeCallInProgress);
+  } catch {
+    return false;
+  }
+}
+async function triggerMorningReportToWorkCall(attemptNumber = 1) {
+  const ownerPhone = getKingOwnerPhone();
+  const { dateMst } = getPhoenixDateAndMinutes();
+  const brief = await buildExecutiveMorningBriefingPrompt();
+  await q(
+    `UPDATE sarah_shift_directives SET briefing_attempts = GREATEST(briefing_attempts, $2), briefing_call_status = 'dialing', updated_at = now() WHERE shift_date = $1`,
+    [dateMst, attemptNumber]
+  ).catch(() => {
+  });
+  await insert("sarah_call_audits", {
+    id: `brief-${crypto13.randomBytes(4).toString("hex")}`,
+    lead_id: null,
+    direction: "outbound_briefing",
+    phone: ownerPhone,
+    contact_name: "King Amen Ra (Executive Morning Briefing)",
+    outcome: "briefing_dispatched",
+    appointment_booked: false,
+    transcript: brief.openingScript,
+    summary: `8:55 AM MST Report-to-Work Briefing (Attempt ${attemptNumber}) \u2014 ${brief.metrics.queuedProspects} prospects queued.`,
+    supervisor_flags: JSON.stringify([]),
+    created_at: (/* @__PURE__ */ new Date()).toISOString()
+  }).catch(() => {
+  });
+  await setOutboundShiftDirective({
+    shift_date: dateMst,
+    shift_approved: true,
+    briefing_call_status: `dispatched_attempt_${attemptNumber}`
+  });
+  console.log(
+    `[Sarah Morning Shift] 8:55 AM MST Report-to-Work Briefing dispatched to ${ownerPhone} (attempt ${attemptNumber}): ${brief.metrics.queuedProspects} leads queued.`
+  );
+  return {
+    ok: true,
+    ownerPhone,
+    attempt: attemptNumber,
+    openingScript: brief.openingScript,
+    status: `dispatched_attempt_${attemptNumber}`
+  };
+}
+var schedulerStarted = false;
+var lastBriefDate = "";
+var lastRetryBriefDate = "";
+var lastOutboundDialMs = 0;
+async function morningShiftTick() {
+  const { dateMst, minutes, dayOfWeek } = getPhoenixDateAndMinutes();
+  if (dayOfWeek === "Sun") return;
+  const directive = await getOrCreateShiftDirective(dateMst);
+  if (minutes >= 8 * 60 + 55 && minutes < 9 * 60 + 5 && lastBriefDate !== dateMst && directive.briefing_attempts === 0) {
+    lastBriefDate = dateMst;
+    await triggerMorningReportToWorkCall(1);
+    return;
+  }
+  if (minutes >= 8 * 60 + 58 && minutes < 9 * 60 + 5 && lastRetryBriefDate !== dateMst && directive.briefing_call_status === "no_answer" && directive.briefing_attempts < 2) {
+    lastRetryBriefDate = dateMst;
+    await triggerMorningReportToWorkCall(2);
+    return;
+  }
+  const startMin = parseHhMmToMinutes(directive.start_time_mst || "09:30");
+  const endMin = 16 * 60 + 30;
+  if (minutes < startMin || minutes >= endMin) return;
+  if (directive.paused || !directive.shift_approved) return;
+  if (Date.now() - lastOutboundDialMs < 9e4) return;
+  if (await isInboundCallActiveOnSarah()) {
+    return;
+  }
+  const eligible = await getEligibleOutboundLeads(directive.focus_filter, 1);
+  if (eligible.length === 0) return;
+  const prospect = eligible[0];
+  lastOutboundDialMs = Date.now();
+  const firstName = String(prospect.first_name || "there").trim();
+  const outboundOpening = `Hi ${firstName}, this is Sarah calling from I Will Global Insurance and Medicare Helpline here in Arizona. Now that the busy enrollment rush is behind us, we're doing quick complimentary plan reviews just to make sure you're getting every benefit you deserve while keeping all of your doctors\u2014do you have thirty seconds so we can set up a brief review time with our licensed specialist?`;
+  const audited = SarahRealtimeSupervisor.inspectUtterance(outboundOpening);
+  console.log(
+    `[Sarah 9:30 AM Outbound Dialer] Queued Post-Enrollment Complimentary Review call -> ${firstName} (${prospect.phone}) [focus=${directive.focus_filter || "all"}]`
+  );
+  await insert("sarah_call_audits", {
+    id: `out-${crypto13.randomBytes(4).toString("hex")}`,
+    lead_id: prospect.id,
+    direction: "outbound",
+    phone: prospect.phone,
+    contact_name: `${prospect.first_name || ""} ${prospect.last_name || ""}`.trim() || "Prospect",
+    outcome: "dialed_post_enrollment_review",
+    appointment_booked: false,
+    transcript: audited.sanitizedText,
+    summary: `Complimentary Plan & Benefit Review outbound dial (${directive.focus_filter || "standard queue"}).`,
+    supervisor_flags: JSON.stringify(audited.compliant ? [] : [audited.violation]),
+    created_at: (/* @__PURE__ */ new Date()).toISOString()
+  }).catch(() => {
+  });
+}
+function startSarahMorningShiftScheduler() {
+  if (schedulerStarted || process.env.NODE_ENV === "test") return;
+  schedulerStarted = true;
+  console.log(
+    `[Sarah Morning Shift] Scheduler active (America/Phoenix): 8:55 AM Report-to-Work Call (${getKingOwnerPhone()}) -> 9:30 AM\u20134:30 PM Post-Enrollment Outbound Dialer`
+  );
+  setInterval(() => {
+    morningShiftTick().catch((err) => console.error("[Sarah Morning Shift Error]", err?.message || err));
+  }, 3e4);
+}
+
+// src/ops/serviceController.ts
+var execAsync2 = promisify5(exec2);
+var IS_LINUX2 = process.platform === "linux";
+var ALLOWED_PM2_TARGETS = /* @__PURE__ */ new Set([
+  "sarah-server",
+  "sarah-daemon",
+  "erica-daemon",
+  "iwg-social-scheduler",
+  "all"
+]);
+var ALLOWED_PM2_COMMANDS = /* @__PURE__ */ new Set(["restart", "stop", "start", "reload", "flush_logs"]);
+var rateLimitBuckets = /* @__PURE__ */ new Map();
+var RATE_LIMIT_WINDOW_MS = 6e4;
+var RATE_LIMIT_MAX_PER_MIN = 30;
+function kingExecEnv2() {
+  const uid2 = typeof process.getuid === "function" ? process.getuid() : 1001;
+  return {
+    ...process.env,
+    HOME: IS_LINUX2 ? "/home/king" : process.env.HOME,
+    XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${uid2}`,
+    DISPLAY: process.env.DISPLAY || ":99"
+  };
+}
+async function runShell(cmd, timeout = 3e4) {
+  if (!IS_LINUX2) {
+    return {
+      ok: false,
+      stdout: "",
+      stderr: `Linux VM command skipped on ${process.platform}: ${cmd}`
+    };
+  }
+  try {
+    const { stdout, stderr } = await execAsync2(cmd, {
+      timeout,
+      maxBuffer: 8 * 1024 * 1024,
+      env: kingExecEnv2()
+    });
+    return { ok: true, stdout: String(stdout || "").trim(), stderr: String(stderr || "").trim() };
+  } catch (err) {
+    return {
+      ok: false,
+      stdout: String(err?.stdout || "").trim(),
+      stderr: String(err?.stderr || err?.message || "Command failed").trim()
+    };
+  }
+}
+function ensureOpsMasterPin() {
+  const fromEnv = String(process.env.OPS_MASTER_PIN || "").trim();
+  if (fromEnv.length >= 6) return fromEnv;
+  const envPath = path18.join(OPS_REPO_ROOT, ".env");
+  try {
+    if (fs13.existsSync(envPath)) {
+      const raw = fs13.readFileSync(envPath, "utf8");
+      const m = raw.match(/^OPS_MASTER_PIN=["']?([^"'\r\n]+)["']?$/m);
+      if (m && m[1].trim().length >= 6) {
+        process.env.OPS_MASTER_PIN = m[1].trim();
+        return m[1].trim();
+      }
+    }
+  } catch {
+  }
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = crypto14.randomBytes(8);
+  let generated = "";
+  for (let i = 0; i < 8; i++) {
+    generated += alphabet[bytes[i] % alphabet.length];
+  }
+  process.env.OPS_MASTER_PIN = generated;
+  try {
+    let raw = fs13.existsSync(envPath) ? fs13.readFileSync(envPath, "utf8") : "";
+    const line = `OPS_MASTER_PIN="${generated}"`;
+    raw = /^OPS_MASTER_PIN=.*$/m.test(raw) ? raw.replace(/^OPS_MASTER_PIN=.*$/m, line) : `${raw.trimEnd()}
+${line}
+`;
+    fs13.writeFileSync(envPath, raw, "utf8");
+    try {
+      fs13.chmodSync(envPath, 384);
+    } catch {
+    }
+  } catch {
+  }
+  return generated;
+}
+function verifyOpsPin(suppliedPin) {
+  const expected = ensureOpsMasterPin();
+  const cleanSupplied = String(suppliedPin || "").trim();
+  if (!cleanSupplied || cleanSupplied.length !== expected.length) return false;
+  try {
+    return crypto14.timingSafeEqual(Buffer.from(cleanSupplied, "utf8"), Buffer.from(expected, "utf8"));
+  } catch {
+    return false;
+  }
+}
+function checkOpsRateLimit(actorKey) {
+  const now = Date.now();
+  const prev = (rateLimitBuckets.get(actorKey) || []).filter((ts) => now - ts < RATE_LIMIT_WINDOW_MS);
+  if (prev.length >= RATE_LIMIT_MAX_PER_MIN) {
+    rateLimitBuckets.set(actorKey, prev);
+    return { allowed: false, remaining: 0 };
+  }
+  prev.push(now);
+  rateLimitBuckets.set(actorKey, prev);
+  return { allowed: true, remaining: RATE_LIMIT_MAX_PER_MIN - prev.length };
+}
+async function logOpsAudit(entry) {
+  const id = `ops_${crypto14.randomBytes(8).toString("hex")}`;
+  try {
+    await q(
+      `INSERT INTO ops_service_audit_log
+       (id, actor_email, action, target, params_json, status, result_summary, duration_ms, created_at)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, now())`,
+      [
+        id,
+        entry.actorEmail || "king@iwillglobal.com",
+        entry.action,
+        entry.target || "system",
+        JSON.stringify(entry.params || {}),
+        entry.status,
+        String(entry.resultSummary || "").slice(0, 1e3),
+        Math.max(0, Math.round(entry.durationMs))
+      ]
+    );
+  } catch (err) {
+    console.warn("[OpsAudit] Failed to persist audit log:", err?.message || err);
+  }
+}
+async function captureCdpScreenshot(wsUrl) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const timer = setTimeout(() => done(null), 6e3);
+    try {
+      const ws = new WebSocket(wsUrl);
+      ws.on("open", () => {
+        ws.send(JSON.stringify({ id: 1, method: "Page.captureScreenshot", params: { format: "png" } }));
+      });
+      ws.on("message", (raw) => {
+        try {
+          const msg = JSON.parse(String(raw));
+          if (msg.id === 1 && msg.result?.data) {
+            clearTimeout(timer);
+            ws.close();
+            done(`data:image/png;base64,${msg.result.data}`);
+          }
+        } catch {
+        }
+      });
+      ws.on("error", () => {
+        clearTimeout(timer);
+        done(null);
+      });
+    } catch {
+      clearTimeout(timer);
+      done(null);
+    }
+  });
+}
+async function handleCaptureBrowserSpy(target) {
+  const agent = target === "erica" || target === "erica-daemon" ? "erica" : "sarah";
+  const cdpPort = agent === "erica" ? 9223 : 9222;
+  let url = "unknown";
+  let title = "unknown";
+  let authState = "unknown";
+  let screenshotDataUri = null;
+  let method = "none";
+  try {
+    const res = await fetch(`http://127.0.0.1:${cdpPort}/json`, { signal: AbortSignal.timeout(3e3) });
+    if (res.ok) {
+      const tabs = await res.json();
+      const gvTab = tabs.find((t) => typeof t.url === "string" && t.url.includes("voice.google.com")) || tabs.find((t) => t.type === "page") || tabs[0];
+      if (gvTab) {
+        url = String(gvTab.url || "about:blank");
+        title = String(gvTab.title || "Chromium");
+        authState = url.includes("accounts.google.com") ? "LOGIN_REQUIRED" : url.includes("voice.google.com") ? "AUTHENTICATED" : "OTHER_PAGE";
+        if (gvTab.webSocketDebuggerUrl) {
+          screenshotDataUri = await captureCdpScreenshot(gvTab.webSocketDebuggerUrl);
+          if (screenshotDataUri) method = "cdp_screenshot";
+        }
+      }
+    }
+  } catch {
+  }
+  if (url === "unknown" && agent === "sarah") {
+    try {
+      const deep = await fetch("http://127.0.0.1:4098/health/deep", { signal: AbortSignal.timeout(2500) }).then(
+        (r) => r.json()
+      );
+      url = String(deep?.url || deep?.currentUrl || url);
+      authState = deep?.authenticated === true ? "AUTHENTICATED" : deep?.authenticated === false ? "LOGIN_REQUIRED" : authState;
+    } catch {
+    }
+  }
+  if (!screenshotDataUri && IS_LINUX2) {
+    const outFile = `/tmp/ops-browser-spy-${agent}.png`;
+    const grab = await runShell(
+      `ffmpeg -y -loglevel error -f x11grab -video_size 1280x800 -i :99 -vframes 1 "${outFile}" 2>/dev/null || import -display :99 -window root "${outFile}" 2>/dev/null`,
+      8e3
+    );
+    if (grab.ok && fs13.existsSync(outFile)) {
+      const buf = fs13.readFileSync(outFile);
+      if (buf.length > 100) {
+        screenshotDataUri = `data:image/png;base64,${buf.toString("base64")}`;
+        method = "xvfb_x11grab";
+      }
+    } else if (fs13.existsSync("/tmp/gv-live-status.png")) {
+      const buf = fs13.readFileSync("/tmp/gv-live-status.png");
+      if (buf.length > 100) {
+        screenshotDataUri = `data:image/png;base64,${buf.toString("base64")}`;
+        method = "cached_gv_status_png";
+      }
+    }
+  }
+  return {
+    ok: true,
+    agent,
+    cdpPort,
+    url,
+    title,
+    authState,
+    method,
+    hasScreenshot: Boolean(screenshotDataUri),
+    screenshotDataUri,
+    capturedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+async function handleHealPulseAudioNow() {
+  if (!IS_LINUX2) {
+    return { ok: false, message: "PulseAudio healing runs on the Linux production VM (35.202.66.108)." };
+  }
+  const script = [
+    "pactl list short sinks | grep -q gv_speaker || pactl load-module module-null-sink sink_name=gv_speaker sink_properties=device.description=GV_Speaker rate=48000 channels=1 format=s16le",
+    "pactl list short sinks | grep -q gv_mic_sink || pactl load-module module-null-sink sink_name=gv_mic_sink sink_properties=device.description=GV_Mic_Sink rate=48000 channels=1 format=s16le",
+    "pactl list short sources | grep -q sarah_virtual_mic || pactl load-module module-remap-source master=gv_mic_sink.monitor source_name=sarah_virtual_mic source_properties=device.description=Sarah_Virtual_Mic rate=48000 channels=1 format=s16le",
+    `for idx in $(pactl list short sink-inputs 2>/dev/null | awk '{print $1}'); do pactl move-sink-input "$idx" gv_speaker 2>/dev/null || true; done`,
+    `for idx in $(pactl list short source-outputs 2>/dev/null | awk '{print $1}'); do pactl move-source-output "$idx" sarah_virtual_mic 2>/dev/null || true; done`
+  ].join("; ");
+  const res = await runShell(script, 15e3);
+  const sinks = await runShell("pactl list short sinks 2>/dev/null");
+  const sources = await runShell("pactl list short sources 2>/dev/null");
+  return {
+    ok: sinks.stdout.includes("gv_speaker") && sinks.stdout.includes("gv_mic_sink") && sources.stdout.includes("sarah_virtual_mic"),
+    healed: true,
+    sinks: sinks.stdout.split(/\r?\n/).filter(Boolean),
+    sources: sources.stdout.split(/\r?\n/).filter(Boolean),
+    stderr: res.stderr || void 0
+  };
+}
+async function handleHardResetVoiceBrowser(target, force) {
+  const daemon = target === "erica-daemon" || target === "erica" ? "erica-daemon" : "sarah-daemon";
+  if (!force && daemon === "sarah-daemon") {
+    try {
+      const deep = await fetch("http://127.0.0.1:4098/health/deep", { signal: AbortSignal.timeout(2500) }).then(
+        (r) => r.json()
+      );
+      if (deep?.inCall || deep?.activeCall || deep?.callState === "ACTIVE") {
+        return {
+          ok: false,
+          blocked: true,
+          error: "Sarah is currently on an active call. Pass force=true to override."
+        };
+      }
+    } catch {
+    }
+  }
+  const profileGlob = daemon === "erica-daemon" ? "/home/king/sarah-server/erica-gv-profile" : "/home/king/sarah-server/sarah-gv-profile";
+  const cmd = [
+    `pkill -9 -f "${profileGlob}" 2>/dev/null || true`,
+    `rm -f "${profileGlob}/SingletonLock" "${profileGlob}/SingletonCookie" "${profileGlob}/SingletonSocket" /tmp/.org.chromium.Chromium.* 2>/dev/null || true`,
+    'pgrep -f "Xvfb :99" >/dev/null || (Xvfb :99 -screen 0 1280x800x24 -ac >/tmp/xvfb99.log 2>&1 &)',
+    `pm2 restart ${daemon} --update-env && pm2 save`
+  ].join("; ");
+  const res = await runShell(cmd, 25e3);
+  return {
+    ok: res.ok,
+    daemon,
+    profileGlob,
+    stdout: res.stdout.slice(0, 1500),
+    stderr: res.stderr.slice(0, 1e3) || void 0
+  };
+}
+async function executeOpsAction(input) {
+  const startedAt = Date.now();
+  const action = String(input.action || "").trim();
+  const target = String(input.target || "system").trim();
+  const params = input.params || {};
+  const actorEmail = input.actorEmail || "king@iwillglobal.com";
+  let result;
+  let status = "ok";
+  try {
+    switch (action) {
+      case "pm2_control": {
+        const command = String(params.command || "restart").trim();
+        if (!ALLOWED_PM2_TARGETS.has(target)) {
+          throw new Error(`Unsupported PM2 target "${target}"`);
+        }
+        if (!ALLOWED_PM2_COMMANDS.has(command)) {
+          throw new Error(`Unsupported PM2 command "${command}"`);
+        }
+        const cmd = command === "flush_logs" ? `pm2 flush ${target}` : `pm2 ${command} ${target} --update-env && pm2 save`;
+        const out = await runShell(cmd, 25e3);
+        result = { ok: out.ok, target, command, stdout: out.stdout.slice(0, 1500), stderr: out.stderr.slice(0, 800) };
+        if (!out.ok) status = "error";
+        break;
+      }
+      case "hard_reset_voice_browser": {
+        result = await handleHardResetVoiceBrowser(target, Boolean(params.force));
+        if (!result.ok) status = "error";
+        break;
+      }
+      case "heal_pulseaudio_now": {
+        result = await handleHealPulseAudioNow();
+        if (!result.ok) status = "error";
+        break;
+      }
+      case "capture_browser_spy": {
+        result = await handleCaptureBrowserSpy(target);
+        if (!result.ok) status = "error";
+        break;
+      }
+      case "outbound_dialer_control": {
+        const sub = String(params.command || target || "pause").trim();
+        if (sub === "trigger_morning_brief_call") {
+          result = await triggerMorningReportToWorkCall(1);
+        } else if (sub === "pause") {
+          const directive = await setOutboundShiftDirective({ paused: true });
+          result = { ok: true, command: "pause", directive };
+        } else if (sub === "resume" || sub === "start_now") {
+          const directive = await setOutboundShiftDirective({
+            paused: false,
+            shift_approved: true,
+            ...sub === "start_now" ? { start_time_mst: "09:00" } : {}
+          });
+          result = { ok: true, command: sub, directive };
+        } else {
+          throw new Error(`Unsupported outbound_dialer_control command "${sub}"`);
+        }
+        break;
+      }
+      case "social_engine_control": {
+        const sub = String(params.command || target || "poll_comments_now").trim();
+        if (sub === "publish_now") {
+          result = { ok: true, command: sub, data: await generateAndPublishViralPost({ dryRun: false }) };
+        } else if (sub === "generate_65plus_photos") {
+          result = { ok: true, command: sub, data: await runDailySeniorPhotoBatch({ forceRegenerate: true }) };
+        } else if (sub === "poll_comments_now") {
+          result = { ok: true, command: sub, data: await harvestMetaCommentsOnce() };
+        } else if (sub === "retry_failed") {
+          result = { ok: true, command: sub, data: await pollMetaInsightsSnapshots() };
+        } else {
+          throw new Error(`Unsupported social_engine_control command "${sub}"`);
+        }
+        break;
+      }
+      case "vault_control": {
+        const sub = String(params.command || target || "refresh_all_oauth").trim();
+        if (sub === "refresh_all_oauth") {
+          result = { ok: true, command: sub, data: await runMultiTenantRefreshCycle() };
+        } else if (sub === "clear_key_cooldowns") {
+          await q("UPDATE vault_upstream_key_pool SET cooldown_until = NULL, status = 'healthy' WHERE status != 'disabled'");
+          const rows = asRows2(await q("SELECT id, provider, label, status FROM vault_upstream_key_pool"));
+          result = { ok: true, command: sub, cleared: rows.length, keys: rows };
+        } else if (sub === "mint_eternal_token") {
+          const label = String(params.label || `ops-agent-${Date.now().toString(36)}`).trim();
+          const minted = await mintTenantUniversalToken({
+            tenantId: "tenant_0_iwg_internal",
+            label,
+            environment: "iwg_inf",
+            allowedProviders: ["*"],
+            allowedMethods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+            isEternal: true,
+            unlimitedQuota: true,
+            rateLimitPerMin: null,
+            rotateIfExists: true
+          });
+          result = {
+            ok: true,
+            command: sub,
+            label,
+            tokenPrefix: minted.record?.token_prefix,
+            rawToken: minted.rawToken,
+            isEternal: true
+          };
+        } else {
+          throw new Error(`Unsupported vault_control command "${sub}"`);
+        }
+        break;
+      }
+      case "one_click_deploy_and_backup": {
+        const ts = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
+        const cmd = [
+          "mkdir -p /home/king/backups",
+          `tar -czf /home/king/backups/iwg-pg-${ts}.tar.gz -C /home/king/sarah-server server/data/pg 2>/dev/null || true`,
+          "cd /home/king/sarah-server",
+          "git pull --ff-only origin main",
+          "npm run build:api",
+          "pm2 reload sarah-server --update-env && pm2 save"
+        ].join(" && ");
+        const out = await runShell(cmd, 9e4);
+        result = {
+          ok: out.ok,
+          backupFile: `/home/king/backups/iwg-pg-${ts}.tar.gz`,
+          stdout: out.stdout.slice(-2e3),
+          stderr: out.stderr.slice(-1e3) || void 0
+        };
+        if (!out.ok) status = "error";
+        break;
+      }
+      case "run_overlord_sweep": {
+        const resp = await fetch("http://127.0.0.1:4999/audit-now", {
+          method: "POST",
+          signal: AbortSignal.timeout(15e3)
+        });
+        const data = await resp.json().catch(() => ({ ok: resp.ok }));
+        result = { ok: resp.ok, overlord: data };
+        if (!resp.ok) status = "error";
+        break;
+      }
+      default:
+        throw new Error(`Unknown ops action "${action}"`);
+    }
+  } catch (err) {
+    status = "error";
+    result = { ok: false, error: err?.message || String(err) };
+  }
+  const durationMs = Date.now() - startedAt;
+  await logOpsAudit({
+    actorEmail,
+    action,
+    target,
+    params,
+    status,
+    resultSummary: result?.error || result?.message || (result?.ok ? `Completed ${action} on ${target}` : `Failed ${action} on ${target}`),
+    durationMs
+  });
+  return { ...result, action, target, durationMs };
+}
+
+// src/ops/logDoctor.ts
+import fs14 from "node:fs";
+import path19 from "node:path";
+import { exec as exec3 } from "node:child_process";
+import { promisify as promisify6 } from "node:util";
+var execAsync3 = promisify6(exec3);
+var IS_LINUX3 = process.platform === "linux";
+var ALLOWED_LOG_SERVICES = /* @__PURE__ */ new Set([
+  "sarah-server",
+  "sarah-daemon",
+  "erica-daemon",
+  "iwg-social-scheduler",
+  "iwg-overlord",
+  "caddy",
+  "postgresql"
+]);
+var SAFE_AUTO_FIX_ACTIONS = /* @__PURE__ */ new Set([
+  "heal_pulseaudio_now",
+  "hard_reset_voice_browser",
+  "vault_control",
+  "pm2_control",
+  "run_overlord_sweep"
+]);
+function tailFileLines(filePath, maxLines) {
+  try {
+    if (!fs14.existsSync(filePath)) return "";
+    const stat = fs14.statSync(filePath);
+    const readBytes = Math.min(stat.size, 128 * 1024);
+    const fd = fs14.openSync(filePath, "r");
+    const buf = Buffer.alloc(readBytes);
+    fs14.readSync(fd, buf, 0, readBytes, Math.max(0, stat.size - readBytes));
+    fs14.closeSync(fd);
+    const lines = buf.toString("utf8").split(/\r?\n/);
+    return lines.slice(-maxLines).join("\n").trim();
+  } catch {
+    return "";
+  }
+}
+function findLatestPm2Log(service, stream) {
+  const dir = "/home/king/.pm2/logs";
+  try {
+    if (!fs14.existsSync(dir)) return null;
+    const prefix = `${service}-${stream}`;
+    const matches = fs14.readdirSync(dir).filter((f) => f.startsWith(prefix) && f.endsWith(".log")).map((f) => {
+      const full = path19.join(dir, f);
+      return { full, mtime: fs14.statSync(full).mtimeMs };
+    }).sort((a, b) => b.mtime - a.mtime);
+    return matches[0]?.full || null;
+  } catch {
+    return null;
+  }
+}
+async function getServiceLogs(service, requestedLines = 150) {
+  const cleanService = String(service || "").trim();
+  if (!ALLOWED_LOG_SERVICES.has(cleanService)) {
+    throw new Error(`Unsupported log service "${cleanService}"`);
+  }
+  const lines = Math.max(10, Math.min(500, Number(requestedLines) || 150));
+  if (!IS_LINUX3) {
+    return {
+      ok: true,
+      service: cleanService,
+      lines,
+      stdout: `[Local dev ${process.platform}] Live PM2/journalctl logs stream on production VM 35.202.66.108.`,
+      stderr: "",
+      combined: `[Local dev ${process.platform}] Live PM2/journalctl logs stream on production VM 35.202.66.108.`,
+      source: "local-dev"
+    };
+  }
+  if (cleanService === "iwg-overlord" || cleanService === "caddy" || cleanService === "postgresql") {
+    try {
+      const { stdout: stdout2 } = await execAsync3(`journalctl -u ${cleanService} -n ${lines} --no-pager 2>&1`, {
+        timeout: 6e3,
+        maxBuffer: 4 * 1024 * 1024
+      });
+      const text = String(stdout2 || "").trim();
+      return {
+        ok: true,
+        service: cleanService,
+        lines,
+        stdout: text,
+        stderr: "",
+        combined: text,
+        source: `journalctl:${cleanService}`
+      };
+    } catch (err) {
+      const fallback = String(err?.stdout || err?.stderr || err?.message || "journalctl unavailable").trim();
+      return {
+        ok: true,
+        service: cleanService,
+        lines,
+        stdout: fallback,
+        stderr: "",
+        combined: fallback,
+        source: `journalctl:${cleanService}`
+      };
+    }
+  }
+  const outPath = findLatestPm2Log(cleanService, "out");
+  const errPath = findLatestPm2Log(cleanService, "error");
+  const stdout = outPath ? tailFileLines(outPath, lines) : "";
+  const stderr = errPath ? tailFileLines(errPath, Math.min(lines, 100)) : "";
+  const combined = [
+    stdout ? `=== STDOUT (${path19.basename(outPath || "")}) ===
+${stdout}` : "",
+    stderr ? `=== STDERR (${path19.basename(errPath || "")}) ===
+${stderr}` : ""
+  ].filter(Boolean).join("\n\n");
+  return {
+    ok: true,
+    service: cleanService,
+    lines,
+    stdout,
+    stderr,
+    combined: combined || "(No recent log lines found)",
+    source: "pm2-logs"
+  };
+}
+async function diagnoseAndAutoFixService(params) {
+  const logs = await getServiceLogs(params.service, 100);
+  const telemetry = await collectMissionControlTelemetry();
+  const geminiKey = String(process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || "").trim();
+  let diagnosis = {
+    severity: "info",
+    rootCause: "No critical errors detected in the last 100 log lines.",
+    plainEnglishSummary: `${params.service} appears operational based on recent logs and live telemetry.`,
+    recommendedAction: "none",
+    recommendedTarget: params.service,
+    recommendedParams: {}
+  };
+  if (geminiKey) {
+    try {
+      const prompt = `You are the Senior SRE AI Doctor for I Will Global (100% Google Cloud VM + Google Voice + PM2 + 48kHz PulseAudio).
+Analyze the last 100 lines of logs and live telemetry for service "${params.service}".
+
+LIVE TELEMETRY SUMMARY:
+- globalStatus: ${telemetry.globalStatus}
+- RAM: ${telemetry.host.ramUsedMb}/${telemetry.host.ramTotalMb} MB (${telemetry.host.ramUsedPct}%)
+- PulseAudio OK: ${telemetry.voiceAndAudio.pulseAudio.ok}
+- PM2 Roster: ${JSON.stringify(telemetry.pm2Apps)}
+
+RECENT LOGS (${params.service}):
+${logs.combined.slice(-8e3)}
+
+Return STRICT JSON ONLY with these exact keys:
+{
+  "severity": "healthy" | "warning" | "critical",
+  "rootCause": "concise technical root cause",
+  "plainEnglishSummary": "1-2 clear sentences explaining the state and fix",
+  "recommendedAction": "none" | "heal_pulseaudio_now" | "hard_reset_voice_browser" | "vault_control" | "pm2_control" | "run_overlord_sweep",
+  "recommendedTarget": "${params.service}",
+  "recommendedParams": {}
+}`;
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
+          geminiKey
+        )}`,
+        {
+          method: "POST",
+          signal: AbortSignal.timeout(15e3),
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
+          })
+        }
+      );
+      const json = await resp.json().catch(() => ({}));
+      const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (resp.ok && rawText) {
+        const parsed = JSON.parse(rawText);
+        diagnosis = {
+          severity: String(parsed.severity || "info"),
+          rootCause: String(parsed.rootCause || diagnosis.rootCause),
+          plainEnglishSummary: String(parsed.plainEnglishSummary || diagnosis.plainEnglishSummary),
+          recommendedAction: String(parsed.recommendedAction || "none"),
+          recommendedTarget: String(parsed.recommendedTarget || params.service),
+          recommendedParams: parsed.recommendedParams && typeof parsed.recommendedParams === "object" ? parsed.recommendedParams : {}
+        };
+      }
+    } catch (err) {
+      diagnosis.plainEnglishSummary = `AI diagnosis fallback (${err?.message || "timeout"}): review logs directly.`;
+    }
+  }
+  let autoFixResult = null;
+  if (params.autoFix && SAFE_AUTO_FIX_ACTIONS.has(diagnosis.recommendedAction)) {
+    autoFixResult = await executeOpsAction({
+      action: diagnosis.recommendedAction,
+      target: diagnosis.recommendedTarget || params.service,
+      params: diagnosis.recommendedParams || {},
+      actorEmail: params.actorEmail || "king@iwillglobal.com"
+    });
+  }
+  return {
+    ok: true,
+    service: params.service,
+    diagnosis,
+    autoFixExecuted: Boolean(autoFixResult),
+    autoFixResult,
+    analyzedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+
+// server/src/routes/opsControl.ts
+var opsControlRouter = Router12();
+function requireOpsAdmin(req, res, next) {
+  if (!req.user || req.user.role !== "admin") {
+    return res.status(403).json({ ok: false, error: "Mission Control requires Admin privileges." });
+  }
+  next();
+}
+function requireOpsPinAndRateLimit(req, res, next) {
+  const actorKey = `${req.user?.id || "anon"}:${req.ip || "local"}`;
+  const rl = checkOpsRateLimit(actorKey);
+  res.setHeader("X-Ops-RateLimit-Remaining", String(rl.remaining));
+  if (!rl.allowed) {
+    return res.status(429).json({ ok: false, error: "Rate limit exceeded (max 30 ops mutations/min)." });
+  }
+  const suppliedPin = String(
+    req.headers["x-ops-master-pin"] || req.body?.opsMasterPin || req.body?.pin || ""
+  ).trim();
+  if (!verifyOpsPin(suppliedPin)) {
+    return res.status(403).json({
+      ok: false,
+      error: "Invalid or missing OPS_MASTER_PIN (supply x-ops-master-pin header)."
+    });
+  }
+  next();
+}
+opsControlRouter.use(requireOpsAdmin);
+opsControlRouter.get("/overview", async (_req, res) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+    const data = await collectMissionControlTelemetry();
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+opsControlRouter.get("/stream", async (req, res) => {
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+  let closed = false;
+  let inFlight = false;
+  const pushSnapshot = async () => {
+    if (closed || inFlight) return;
+    inFlight = true;
+    try {
+      const snapshot = await collectMissionControlTelemetry();
+      if (!closed) {
+        res.write(`event: telemetry
+data: ${JSON.stringify(snapshot)}
+
+`);
+      }
+    } catch (err) {
+      if (!closed) {
+        res.write(`event: error
+data: ${JSON.stringify({ error: err?.message || "telemetry error" })}
+
+`);
+      }
+    } finally {
+      inFlight = false;
+    }
+  };
+  void pushSnapshot();
+  const timer = setInterval(() => {
+    void pushSnapshot();
+  }, 2e3);
+  req.on("close", () => {
+    closed = true;
+    clearInterval(timer);
+  });
+});
+opsControlRouter.post("/action", requireOpsPinAndRateLimit, async (req, res) => {
+  try {
+    const { action, target, params } = req.body || {};
+    if (!action || typeof action !== "string") {
+      return res.status(400).json({ ok: false, error: 'Missing required "action" field.' });
+    }
+    const result = await executeOpsAction({
+      action,
+      target: typeof target === "string" ? target : "system",
+      params: params && typeof params === "object" ? params : {},
+      actorEmail: req.user?.email || "king@iwillglobal.com"
+    });
+    res.status(result.ok === false ? 422 : 200).json(result);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+opsControlRouter.get("/logs/:service", async (req, res) => {
+  try {
+    const service = String(req.params.service || "").trim();
+    const lines = Number(req.query.lines || 150);
+    const result = await getServiceLogs(service, lines);
+    res.setHeader("Cache-Control", "no-store");
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+opsControlRouter.post("/diagnose/:service", async (req, res) => {
+  try {
+    const service = String(req.params.service || "").trim();
+    const autoFix = Boolean(req.body?.autoFix);
+    if (autoFix) {
+      const suppliedPin = String(
+        req.headers["x-ops-master-pin"] || req.body?.opsMasterPin || req.body?.pin || ""
+      ).trim();
+      if (!verifyOpsPin(suppliedPin)) {
+        return res.status(403).json({
+          ok: false,
+          error: "autoFix=true requires a valid OPS_MASTER_PIN (x-ops-master-pin header)."
+        });
+      }
+    }
+    const result = await diagnoseAndAutoFixService({
+      service,
+      autoFix,
+      actorEmail: req.user?.email || "king@iwillglobal.com"
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+opsControlRouter.get("/audit", async (_req, res) => {
+  try {
+    const rows = asRows2(
+      await q("SELECT * FROM ops_service_audit_log ORDER BY created_at DESC LIMIT 50").catch(() => [])
+    );
+    res.json({ ok: true, audits: rows });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+
+// server/src/routes/universalVaultV1.ts
+init_config();
+init_db();
+import { Router as Router13 } from "express";
+import crypto19 from "node:crypto";
+import jwt3 from "jsonwebtoken";
+import bcrypt3 from "bcryptjs";
+
+// src/universal-vault/keyPool.ts
+init_db();
+import crypto15 from "node:crypto";
 var poolCache = /* @__PURE__ */ new Map();
 async function addKeyToUpstreamPool(params) {
   const tenant = await getTenantById(params.tenantId);
   if (!tenant) throw new Error(`Tenant ${params.tenantId} not found`);
   const dek = unwrapTenantDek(tenant.encrypted_dek, tenant.dek_iv_hex, tenant.dek_tag_hex);
   const enc = encryptWithTenantDek({ key: params.rawKey }, dek);
-  const id = `kp_${params.provider.replace(/[^a-z0-9]/g, "").slice(0, 8)}_${crypto12.randomBytes(4).toString("hex")}`;
+  const id = `kp_${params.provider.replace(/[^a-z0-9]/g, "").slice(0, 8)}_${crypto15.randomBytes(4).toString("hex")}`;
   await q(
     `INSERT INTO vault_upstream_key_pool
        (id, tenant_id, provider, label, encrypted_key, key_iv_hex, key_tag_hex, priority, rpm_limit, cooldown_until, total_calls, failover_count, status, created_at, updated_at)
@@ -23193,7 +24651,7 @@ async function runLive429FailoverTest(tenantId = "tenant_0_iwg_internal", provid
 
 // src/universal-vault/tenantBootstrap.ts
 init_db();
-import crypto13 from "node:crypto";
+import crypto16 from "node:crypto";
 import bcrypt2 from "bcryptjs";
 var INTERNAL_ROOT_SLUG = "iwg-internal";
 async function createTenantWorkspace(params) {
@@ -23206,7 +24664,7 @@ async function createTenantWorkspace(params) {
   const tier = params.planTier || "starter";
   const limits = PLAN_QUOTAS[tier] || PLAN_QUOTAS.starter;
   const wrapped = generateWrappedTenantDek();
-  const tenantId = cleanSlug === INTERNAL_ROOT_SLUG ? "tenant_0_iwg_internal" : `ten_${crypto13.randomBytes(5).toString("hex")}`;
+  const tenantId = cleanSlug === INTERNAL_ROOT_SLUG ? "tenant_0_iwg_internal" : `ten_${crypto16.randomBytes(5).toString("hex")}`;
   await q(
     `INSERT INTO vault_tenants
        (id, slug, name, plan_tier, monthly_quota, rate_limit_per_min, encrypted_dek, dek_iv_hex, dek_tag_hex, owner_email, created_at, updated_at)
@@ -23226,7 +24684,7 @@ async function createTenantWorkspace(params) {
   );
   let member = null;
   if (params.ownerEmail && params.password) {
-    const memberId = `vmem_${crypto13.randomBytes(5).toString("hex")}`;
+    const memberId = `vmem_${crypto16.randomBytes(5).toString("hex")}`;
     const passHash = bcrypt2.hashSync(params.password, 10);
     await q(
       `INSERT INTO vault_tenant_members (id, tenant_id, email, password_hash, name, role, created_at)
@@ -23382,8 +24840,8 @@ async function bootstrapInternalRootTenant(rotateMasterToken = false) {
 }
 
 // src/universal-vault/connectors.ts
-import crypto14 from "node:crypto";
-var GRAPH_FB3 = "https://graph.facebook.com/v21.0";
+import crypto17 from "node:crypto";
+var GRAPH_FB4 = "https://graph.facebook.com/v21.0";
 var oauthStateStore = /* @__PURE__ */ new Map();
 var V1_OAUTH_CALLBACKS = {
   meta: `${PUBLIC_CLOUD_BASE_URL}/api/v1/vault/oauth/meta/callback`,
@@ -23392,7 +24850,7 @@ var V1_OAUTH_CALLBACKS = {
   youtube: `${PUBLIC_CLOUD_BASE_URL}/api/v1/vault/oauth/youtube/callback`
 };
 function startTenantOAuthFlow(params) {
-  const state2 = crypto14.randomBytes(16).toString("hex");
+  const state2 = crypto17.randomBytes(16).toString("hex");
   oauthStateStore.set(state2, {
     tenantId: params.tenantId,
     provider: params.provider,
@@ -23435,7 +24893,7 @@ async function completeTenantOAuthCallback(provider, code, state2) {
     if (!appSecret) return { ok: false, tenantId, message: "META_APP_SECRET missing." };
     const redirectUri2 = provider === "instagram" ? V1_OAUTH_CALLBACKS.instagram : V1_OAUTH_CALLBACKS.meta;
     const tRes = await fetch(
-      `${GRAPH_FB3}/oauth/access_token?client_id=${encodeURIComponent(appId)}&redirect_uri=${encodeURIComponent(
+      `${GRAPH_FB4}/oauth/access_token?client_id=${encodeURIComponent(appId)}&redirect_uri=${encodeURIComponent(
         redirectUri2
       )}&client_secret=${encodeURIComponent(appSecret)}&code=${encodeURIComponent(code)}`
     );
@@ -23444,14 +24902,14 @@ async function completeTenantOAuthCallback(provider, code, state2) {
       return { ok: false, tenantId, message: tData?.error?.message || "Meta token exchange failed" };
     }
     const llRes = await fetch(
-      `${GRAPH_FB3}/oauth/access_token?grant_type=fb_exchange_token&client_id=${encodeURIComponent(
+      `${GRAPH_FB4}/oauth/access_token?grant_type=fb_exchange_token&client_id=${encodeURIComponent(
         appId
       )}&client_secret=${encodeURIComponent(appSecret)}&fb_exchange_token=${encodeURIComponent(tData.access_token)}`
     );
     const llData = await llRes.json().catch(() => ({}));
     const userToken = String(llData?.access_token || tData.access_token);
     const accRes = await fetch(
-      `${GRAPH_FB3}/me/accounts?fields=id,name,access_token,instagram_business_account&access_token=${encodeURIComponent(
+      `${GRAPH_FB4}/me/accounts?fields=id,name,access_token,instagram_business_account&access_token=${encodeURIComponent(
         userToken
       )}`
     );
@@ -23463,7 +24921,7 @@ async function completeTenantOAuthCallback(provider, code, state2) {
       provider,
       displayName: provider === "instagram" ? "Instagram Business" : "Meta Graph API (Facebook Page + IG)",
       authType: "oauth2",
-      baseUrl: GRAPH_FB3,
+      baseUrl: GRAPH_FB4,
       byoOauthClientId: st?.byoClientId || null,
       secretPayload: {
         access_token: permPageToken,
@@ -23532,178 +24990,7 @@ async function completeTenantOAuthCallback(provider, code, state2) {
 
 // src/universal-vault/proxyGateway.ts
 init_db();
-import crypto16 from "node:crypto";
-
-// src/universal-vault/refresherWorker.ts
-init_db();
-import crypto15 from "node:crypto";
-var GRAPH_FB4 = "https://graph.facebook.com/v21.0";
-async function runTenantScopeDoctor(params) {
-  const signedToken = crypto15.randomBytes(20).toString("hex");
-  const reconnectUrl = `${PUBLIC_CLOUD_BASE_URL}/vault/reconnect/${signedToken}`;
-  let diagnosis = `Provider "${params.provider}" returned HTTP ${params.statusCode}: ${params.errorMessage}. Click the 1-click reconnect link to restore permissions.`;
-  let missingScope = "reauthorization_required";
-  const geminiKey = String(process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || "").trim();
-  if (geminiKey) {
-    try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-          geminiKey
-        )}`,
-        {
-          method: "POST",
-          signal: AbortSignal.timeout(12e3),
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  {
-                    text: `You are an OAuth2 & API Scope Doctor for a Multi-Tenant SaaS Token Vault.
-Provider: "${params.provider}" | HTTP Status: ${params.statusCode} | Error: "${params.errorMessage}"
-Return STRICT JSON: {"missingScope": "exact_scope_or_reason", "diagnosis": "1 crisp plain-English fix sentence"}`
-                  }
-                ]
-              }
-            ],
-            generationConfig: { responseMimeType: "application/json" }
-          })
-        }
-      );
-      const data = await res.json().catch(() => ({}));
-      const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (res.ok && raw) {
-        const p = JSON.parse(raw);
-        if (p.diagnosis) diagnosis = String(p.diagnosis);
-        if (p.missingScope) missingScope = String(p.missingScope);
-      }
-    } catch {
-    }
-  }
-  await q(
-    `UPDATE vault_provider_connections
-     SET health_status = 'needs_reauth', last_error = $2, ai_diagnosis = $3, reconnect_token = $4, updated_at = now()
-     WHERE id = $1`,
-    [params.connectionId, params.errorMessage.slice(0, 400), diagnosis, signedToken]
-  ).catch(() => {
-  });
-  return { diagnosis, missingScope, reconnectUrl };
-}
-async function refreshTenantOAuthConnection(tenantId, provider) {
-  const conn = await getDecryptedTenantConnection(tenantId, provider);
-  if (!conn?.secret?.refresh_token) return false;
-  const clientId = String(conn.secret.client_id || process.env.GOOGLE_CLIENT_ID || "");
-  const clientSecret = String(conn.secret.client_secret || process.env.GOOGLE_CLIENT_SECRET || "");
-  if (!clientId || !clientSecret) return false;
-  try {
-    const res = await fetch("https://oauth2.googleapis.com/token", {
-      method: "POST",
-      signal: AbortSignal.timeout(12e3),
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id: clientId,
-        client_secret: clientSecret,
-        refresh_token: String(conn.secret.refresh_token),
-        grant_type: "refresh_token"
-      }).toString()
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data?.access_token) {
-      await runTenantScopeDoctor({
-        tenantId,
-        connectionId: conn.id,
-        provider,
-        statusCode: res.status,
-        errorMessage: data?.error_description || data?.error || "Refresh token rejected"
-      });
-      return false;
-    }
-    const expiresAt = new Date(Date.now() + Number(data.expires_in || 3500) * 1e3).toISOString();
-    await upsertTenantConnection({
-      tenantId,
-      provider,
-      displayName: conn.display_name,
-      authType: "oauth2",
-      baseUrl: conn.base_url,
-      secretPayload: {
-        ...conn.secret,
-        access_token: String(data.access_token),
-        refresh_token: String(data.refresh_token || conn.secret.refresh_token)
-      },
-      scopes: conn.scopes,
-      expiresAt,
-      healthStatus: "healthy",
-      hotSyncIfInternalRoot: true
-    });
-    return true;
-  } catch (err) {
-    await runTenantScopeDoctor({
-      tenantId,
-      connectionId: conn.id,
-      provider,
-      statusCode: 500,
-      errorMessage: err?.message || "Refresh network error"
-    });
-    return false;
-  }
-}
-var workerStarted = false;
-var lastDailyProbeMs = 0;
-async function runMultiTenantRefreshCycle() {
-  const rows = asRows2(
-    await q("SELECT id, tenant_id, provider, auth_type, expires_at FROM vault_provider_connections").catch(() => [])
-  );
-  let refreshed = 0;
-  const runDailyProbe = Date.now() - lastDailyProbeMs > 24 * 60 * 60 * 1e3;
-  if (runDailyProbe) lastDailyProbeMs = Date.now();
-  for (const r of rows) {
-    if (r.auth_type !== "oauth2") continue;
-    if (r.provider === "google_workspace" || r.provider === "youtube") {
-      const expMs = r.expires_at ? new Date(r.expires_at).getTime() : 0;
-      if (expMs > 0 && expMs - Date.now() < 30 * 60 * 1e3) {
-        if (await refreshTenantOAuthConnection(r.tenant_id, r.provider)) refreshed += 1;
-      }
-    } else if (runDailyProbe && (r.provider === "meta" || r.provider === "instagram")) {
-      const conn = await getDecryptedTenantConnection(r.tenant_id, r.provider);
-      const token = conn?.secret?.access_token;
-      if (!token) continue;
-      try {
-        const res = await fetch(`${GRAPH_FB4}/me?fields=id,name&access_token=${encodeURIComponent(token)}`, {
-          signal: AbortSignal.timeout(1e4)
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || data?.error) {
-          await runTenantScopeDoctor({
-            tenantId: r.tenant_id,
-            connectionId: r.id,
-            provider: r.provider,
-            statusCode: res.status || 401,
-            errorMessage: data?.error?.message || "Meta daily probe failed"
-          });
-        } else {
-          await q("UPDATE vault_provider_connections SET health_status = 'healthy', last_verified_at = now(), last_error = NULL WHERE id = $1", [
-            r.id
-          ]).catch(() => {
-          });
-        }
-      } catch {
-      }
-    }
-  }
-  return { checked: rows.length, refreshed };
-}
-function startMultiTenantRefresherWorker() {
-  if (workerStarted || process.env.NODE_ENV === "test") return;
-  workerStarted = true;
-  console.log("[Universal Vault v1] Started 10-minute Multi-Tenant Auto-Refresher & AI Scope Doctor.");
-  setInterval(() => {
-    void runMultiTenantRefreshCycle().catch(
-      (err) => console.error("[Universal Vault v1] Refresher error:", err?.message || err)
-    );
-  }, 10 * 60 * 1e3);
-}
-
-// src/universal-vault/proxyGateway.ts
+import crypto18 from "node:crypto";
 var GRAPH_FB5 = "https://graph.facebook.com/v21.0";
 var rateBuckets = /* @__PURE__ */ new Map();
 function checkRateLimit(tokenId, limitPerMin) {
@@ -23739,7 +25026,7 @@ function logUsageAsync(entry) {
        (id, tenant_id, token_id, connection_id, provider, method, endpoint_path, status_code, latency_ms, error_detail, created_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())`,
     [
-      `ul_${crypto16.randomBytes(5).toString("hex")}`,
+      `ul_${crypto18.randomBytes(5).toString("hex")}`,
       entry.tenantId,
       entry.tokenId,
       entry.connectionId || null,
@@ -23993,9 +25280,9 @@ async function handleUniversalMcpRequest(rawToken, rpcBody) {
 }
 
 // server/src/routes/universalVaultV1.ts
-var universalVaultV1Router = Router12();
-var universalProxyV1Router = Router12();
-var vaultMagicReconnectRouter = Router12();
+var universalVaultV1Router = Router13();
+var universalProxyV1Router = Router13();
+var vaultMagicReconnectRouter = Router13();
 function extractBearer(req) {
   const h = String(req.headers["x-universal-token"] || req.headers.authorization || "").trim();
   if (h.toLowerCase().startsWith("bearer ")) return h.slice(7).trim();
@@ -24225,8 +25512,8 @@ universalVaultV1Router.post("/factory/register-agent", async (req, res) => {
   if (!agentName) return res.status(400).json({ ok: false, error: "agent_name is required" });
   const secret = ensureInternalHmacSecret();
   const providedHmac = String(req.headers["x-iwg-internal-hmac"] || "").trim();
-  const expectedHmac = crypto17.createHmac("sha256", secret).update(agentName).digest("hex");
-  if (!providedHmac || providedHmac.length !== expectedHmac.length || !crypto17.timingSafeEqual(Buffer.from(providedHmac), Buffer.from(expectedHmac))) {
+  const expectedHmac = crypto19.createHmac("sha256", secret).update(agentName).digest("hex");
+  if (!providedHmac || providedHmac.length !== expectedHmac.length || !crypto19.timingSafeEqual(Buffer.from(providedHmac), Buffer.from(expectedHmac))) {
     return res.status(401).json({ ok: false, error: "Invalid x-iwg-internal-hmac signature" });
   }
   await bootstrapInternalRootTenant(false);
@@ -24383,306 +25670,10 @@ universalProxyV1Router.post("/mcp", async (req, res) => {
   }
 });
 
-// server/src/services/sarahMorningShiftEngine.ts
-init_db();
-import fs11 from "node:fs";
-import crypto18 from "node:crypto";
-
-// src/audio/sarahRealtimeSupervisor.ts
-var FORBIDDEN_POST_ENROLLMENT_REGEX = /\bAEP\b|Annual Enrollment Period|December 7\s+deadline|Open Enrollment\s+rush/i;
-var SarahRealtimeSupervisor = class {
-  static inspectUtterance(text) {
-    const raw = String(text || "");
-    const match = raw.match(FORBIDDEN_POST_ENROLLMENT_REGEX);
-    if (!match) {
-      return { compliant: true, sanitizedText: raw };
-    }
-    const sanitizedText = raw.replace(/\bAEP\b/gi, "complimentary plan review").replace(/Annual Enrollment Period/gi, "complimentary plan and benefit review").replace(/December 7\s+deadline/gi, "year-round benefit review").replace(/Open Enrollment\s+rush/gi, "busy enrollment season");
-    return {
-      compliant: false,
-      violation: `Forbidden expired-window phrase detected: "${match[0]}"`,
-      whisperCorrection: "SUPERVISOR WHISPER CORRECTION: Do NOT mention expired enrollment deadlines. Immediately pivot smoothly to our Complimentary Plan & Benefit Review\u2014verifying doctors, activating extra benefits, and comparing 104+ carriers with zero pressure.",
-      sanitizedText
-    };
-  }
-};
-
-// server/src/services/sarahMorningShiftEngine.ts
-var MORNING_BRIEF_JSON_PATH = "/var/log/iwg-overlord/morning-brief.json";
-var DEFAULT_OWNER_PHONE = "+16024569681";
-var SARAH_DAEMON_HEALTH_URL = "http://127.0.0.1:4098/health/deep";
-function getKingOwnerPhone() {
-  return String(process.env.KING_OWNER_PHONE || process.env.OWNER_PHONE || DEFAULT_OWNER_PHONE).trim();
-}
-function getPhoenixDateAndMinutes() {
-  const now = /* @__PURE__ */ new Date();
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/Phoenix",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    weekday: "short",
-    hour12: false,
-    hour: "2-digit",
-    minute: "2-digit"
-  }).formatToParts(now);
-  const y = parts.find((p) => p.type === "year")?.value || "2026";
-  const m = parts.find((p) => p.type === "month")?.value || "12";
-  const d = parts.find((p) => p.type === "day")?.value || "06";
-  const h = Number(parts.find((p) => p.type === "hour")?.value || 0) % 24;
-  const min = Number(parts.find((p) => p.type === "minute")?.value || 0);
-  const dayOfWeek = parts.find((p) => p.type === "weekday")?.value || "Mon";
-  return { dateMst: `${y}-${m}-${d}`, minutes: h * 60 + min, dayOfWeek };
-}
-function parseHhMmToMinutes(hhmm) {
-  const m = String(hhmm || "09:30").match(/^(\d{1,2}):(\d{2})$/);
-  if (!m) return 9 * 60 + 30;
-  return Number(m[1]) * 60 + Number(m[2]);
-}
-function readMorningBriefFile() {
-  try {
-    if (fs11.existsSync(MORNING_BRIEF_JSON_PATH)) {
-      return JSON.parse(fs11.readFileSync(MORNING_BRIEF_JSON_PATH, "utf8"));
-    }
-  } catch {
-  }
-  return null;
-}
-async function getOrCreateShiftDirective(dateMst) {
-  const targetDate = dateMst || getPhoenixDateAndMinutes().dateMst;
-  try {
-    const res = await q("SELECT * FROM sarah_shift_directives WHERE shift_date = $1 LIMIT 1", [targetDate]);
-    if (res.rows[0]) return res.rows[0];
-    await insert("sarah_shift_directives", {
-      shift_date: targetDate,
-      shift_approved: true,
-      paused: false,
-      start_time_mst: "09:30",
-      focus_filter: null,
-      king_notes: null,
-      briefing_call_status: "pending",
-      briefing_attempts: 0,
-      updated_at: (/* @__PURE__ */ new Date()).toISOString()
-    }).catch(() => {
-    });
-  } catch {
-  }
-  return {
-    shift_date: targetDate,
-    shift_approved: true,
-    paused: false,
-    start_time_mst: "09:30",
-    focus_filter: null,
-    king_notes: null,
-    briefing_call_status: "pending",
-    briefing_attempts: 0
-  };
-}
-async function setOutboundShiftDirective(params) {
-  const current = await getOrCreateShiftDirective(params.shift_date);
-  const next = {
-    ...current,
-    shift_approved: params.shift_approved !== void 0 ? Boolean(params.shift_approved) : current.shift_approved,
-    paused: params.paused !== void 0 ? Boolean(params.paused) : current.paused,
-    start_time_mst: params.start_time_mst ? String(params.start_time_mst).slice(0, 5) : current.start_time_mst,
-    focus_filter: params.focus_filter !== void 0 ? params.focus_filter : current.focus_filter,
-    king_notes: params.king_notes !== void 0 ? params.king_notes : current.king_notes,
-    briefing_call_status: params.briefing_call_status || current.briefing_call_status
-  };
-  await q(
-    `UPDATE sarah_shift_directives
-     SET shift_approved = $2, paused = $3, start_time_mst = $4, focus_filter = $5,
-         king_notes = $6, briefing_call_status = $7, updated_at = now()
-     WHERE shift_date = $1`,
-    [
-      next.shift_date,
-      next.shift_approved,
-      next.paused,
-      next.start_time_mst,
-      next.focus_filter,
-      next.king_notes,
-      next.briefing_call_status
-    ]
-  ).catch(() => {
-  });
-  return next;
-}
-async function getEligibleOutboundLeads(focusFilter, limit = 25) {
-  try {
-    const filterSql = focusFilter ? `AND (LOWER(COALESCE(state,'')) LIKE $2 OR LOWER(COALESCE(notes,'')) LIKE $2 OR LOWER(COALESCE(source,'')) LIKE $2)` : "";
-    const params = [limit];
-    if (focusFilter) params.push(`%${focusFilter.toLowerCase()}%`);
-    const res = await q(
-      `SELECT id, first_name, last_name, phone, state, status, notes
-       FROM leads
-       WHERE phone IS NOT NULL AND length(trim(phone)) >= 10
-         AND COALESCE(LOWER(status), 'new') NOT IN ('dnc', 'do_not_call', 'booked', 'appointment_set', 'closed_won', 'unqualified')
-         AND id NOT IN (
-           SELECT COALESCE(lead_id, '') FROM sarah_call_audits
-           WHERE created_at > now() - interval '48 hours' AND lead_id IS NOT NULL
-         )
-         ${filterSql}
-       ORDER BY created_at DESC
-       LIMIT $1`,
-      params
-    );
-    return Array.isArray(res) ? res : res?.rows || [];
-  } catch {
-    return [];
-  }
-}
-async function buildExecutiveMorningBriefingPrompt() {
-  const brief = readMorningBriefFile();
-  let inboundCalls = Number(brief?.overnight?.inboundCalls || 0);
-  let newLeads = Number(brief?.overnight?.newLeads || 0);
-  let queuedProspects = Number(brief?.checks?.eligibleOutboundQueue || 0);
-  try {
-    const inb = await q("SELECT COUNT(*)::int AS cnt FROM activities WHERE type = 'call' AND created_at > now() - interval '18 hours'");
-    inboundCalls = Math.max(inboundCalls, Number(inb.rows?.[0]?.cnt || 0));
-    const nl = await q("SELECT COUNT(*)::int AS cnt FROM leads WHERE created_at > now() - interval '18 hours'");
-    newLeads = Math.max(newLeads, Number(nl.rows?.[0]?.cnt || 0));
-    const eligible = await getEligibleOutboundLeads(null, 500);
-    queuedProspects = Math.max(queuedProspects, eligible.length);
-  } catch {
-  }
-  const autoHeals = Array.isArray(brief?.autoHeals) ? brief.autoHeals : [];
-  const healthNote = autoHeals.length > 0 ? `all voice, calendar, database, and social systems are green after auto-healing ${autoHeals.length} item${autoHeals.length > 1 ? "s" : ""}` : "all voice, calendar, database, and social systems are green";
-  const rawOpening = `Good morning! This is Sarah reporting for work. Overlord completed the 8:30 AM system sweep and ${healthNote}. Overnight we handled ${inboundCalls} inbound calls and captured ${newLeads} new leads, and I have ${queuedProspects} prospects queued for complimentary plan and benefit review calls\u2014making sure they get all the benefits they deserve while keeping their doctors\u2014starting at 9:30 AM. Would you like me to roll right on schedule at 9:30, or do you have any special instructions for today?`;
-  const supervised = SarahRealtimeSupervisor.inspectUtterance(rawOpening);
-  const systemInstruction = `You are Sarah (Vindemiatrix female voice), calling King Amen Ra for your 8:55 AM MST executive report-to-work briefing from (480) 331-9455.
-OPENING BRIEFING:
-"${supervised.sanitizedText}"
-
-TOOL INSTRUCTIONS:
-- Listen carefully to King's verbal response and call set_outbound_shift_directive immediately:
-  * If King approves ("go ahead", "roll at 9:30", "looks good") -> { shift_approved: true, paused: false, start_time_mst: "09:30" }
-  * If King asks to pause ("pause outbound today", "hold off") -> { shift_approved: false, paused: true }
-  * If King adjusts time ("start at 10:00 AM") -> { shift_approved: true, paused: false, start_time_mst: "10:00" }
-  * If King sets a focus ("focus on Phoenix leads first") -> { shift_approved: true, paused: false, focus_filter: "Phoenix" }
-- If voicemail answers, leave the crisp briefing clearly, confirm we will roll on schedule at 9:30 AM unless paused in the CRM, and end warmly.`;
-  return {
-    systemInstruction,
-    openingScript: supervised.sanitizedText,
-    metrics: { inboundCalls, newLeads, queuedProspects, autoHealsCount: autoHeals.length }
-  };
-}
-async function isInboundCallActiveOnSarah() {
-  try {
-    const controller = new AbortController();
-    const t = setTimeout(() => controller.abort(), 3e3);
-    const res = await fetch(SARAH_DAEMON_HEALTH_URL, { signal: controller.signal });
-    clearTimeout(t);
-    const data = await res.json().catch(() => ({}));
-    return Boolean(data?.activeCallInProgress);
-  } catch {
-    return false;
-  }
-}
-async function triggerMorningReportToWorkCall(attemptNumber = 1) {
-  const ownerPhone = getKingOwnerPhone();
-  const { dateMst } = getPhoenixDateAndMinutes();
-  const brief = await buildExecutiveMorningBriefingPrompt();
-  await q(
-    `UPDATE sarah_shift_directives SET briefing_attempts = GREATEST(briefing_attempts, $2), briefing_call_status = 'dialing', updated_at = now() WHERE shift_date = $1`,
-    [dateMst, attemptNumber]
-  ).catch(() => {
-  });
-  await insert("sarah_call_audits", {
-    id: `brief-${crypto18.randomBytes(4).toString("hex")}`,
-    lead_id: null,
-    direction: "outbound_briefing",
-    phone: ownerPhone,
-    contact_name: "King Amen Ra (Executive Morning Briefing)",
-    outcome: "briefing_dispatched",
-    appointment_booked: false,
-    transcript: brief.openingScript,
-    summary: `8:55 AM MST Report-to-Work Briefing (Attempt ${attemptNumber}) \u2014 ${brief.metrics.queuedProspects} prospects queued.`,
-    supervisor_flags: JSON.stringify([]),
-    created_at: (/* @__PURE__ */ new Date()).toISOString()
-  }).catch(() => {
-  });
-  await setOutboundShiftDirective({
-    shift_date: dateMst,
-    shift_approved: true,
-    briefing_call_status: `dispatched_attempt_${attemptNumber}`
-  });
-  console.log(
-    `[Sarah Morning Shift] 8:55 AM MST Report-to-Work Briefing dispatched to ${ownerPhone} (attempt ${attemptNumber}): ${brief.metrics.queuedProspects} leads queued.`
-  );
-  return {
-    ok: true,
-    ownerPhone,
-    attempt: attemptNumber,
-    openingScript: brief.openingScript,
-    status: `dispatched_attempt_${attemptNumber}`
-  };
-}
-var schedulerStarted = false;
-var lastBriefDate = "";
-var lastRetryBriefDate = "";
-var lastOutboundDialMs = 0;
-async function morningShiftTick() {
-  const { dateMst, minutes, dayOfWeek } = getPhoenixDateAndMinutes();
-  if (dayOfWeek === "Sun") return;
-  const directive = await getOrCreateShiftDirective(dateMst);
-  if (minutes >= 8 * 60 + 55 && minutes < 9 * 60 + 5 && lastBriefDate !== dateMst && directive.briefing_attempts === 0) {
-    lastBriefDate = dateMst;
-    await triggerMorningReportToWorkCall(1);
-    return;
-  }
-  if (minutes >= 8 * 60 + 58 && minutes < 9 * 60 + 5 && lastRetryBriefDate !== dateMst && directive.briefing_call_status === "no_answer" && directive.briefing_attempts < 2) {
-    lastRetryBriefDate = dateMst;
-    await triggerMorningReportToWorkCall(2);
-    return;
-  }
-  const startMin = parseHhMmToMinutes(directive.start_time_mst || "09:30");
-  const endMin = 16 * 60 + 30;
-  if (minutes < startMin || minutes >= endMin) return;
-  if (directive.paused || !directive.shift_approved) return;
-  if (Date.now() - lastOutboundDialMs < 9e4) return;
-  if (await isInboundCallActiveOnSarah()) {
-    return;
-  }
-  const eligible = await getEligibleOutboundLeads(directive.focus_filter, 1);
-  if (eligible.length === 0) return;
-  const prospect = eligible[0];
-  lastOutboundDialMs = Date.now();
-  const firstName = String(prospect.first_name || "there").trim();
-  const outboundOpening = `Hi ${firstName}, this is Sarah calling from I Will Global Insurance and Medicare Helpline here in Arizona. Now that the busy enrollment rush is behind us, we're doing quick complimentary plan reviews just to make sure you're getting every benefit you deserve while keeping all of your doctors\u2014do you have thirty seconds so we can set up a brief review time with our licensed specialist?`;
-  const audited = SarahRealtimeSupervisor.inspectUtterance(outboundOpening);
-  console.log(
-    `[Sarah 9:30 AM Outbound Dialer] Queued Post-Enrollment Complimentary Review call -> ${firstName} (${prospect.phone}) [focus=${directive.focus_filter || "all"}]`
-  );
-  await insert("sarah_call_audits", {
-    id: `out-${crypto18.randomBytes(4).toString("hex")}`,
-    lead_id: prospect.id,
-    direction: "outbound",
-    phone: prospect.phone,
-    contact_name: `${prospect.first_name || ""} ${prospect.last_name || ""}`.trim() || "Prospect",
-    outcome: "dialed_post_enrollment_review",
-    appointment_booked: false,
-    transcript: audited.sanitizedText,
-    summary: `Complimentary Plan & Benefit Review outbound dial (${directive.focus_filter || "standard queue"}).`,
-    supervisor_flags: JSON.stringify(audited.compliant ? [] : [audited.violation]),
-    created_at: (/* @__PURE__ */ new Date()).toISOString()
-  }).catch(() => {
-  });
-}
-function startSarahMorningShiftScheduler() {
-  if (schedulerStarted || process.env.NODE_ENV === "test") return;
-  schedulerStarted = true;
-  console.log(
-    `[Sarah Morning Shift] Scheduler active (America/Phoenix): 8:55 AM Report-to-Work Call (${getKingOwnerPhone()}) -> 9:30 AM\u20134:30 PM Post-Enrollment Outbound Dialer`
-  );
-  setInterval(() => {
-    morningShiftTick().catch((err) => console.error("[Sarah Morning Shift Error]", err?.message || err));
-  }, 3e4);
-}
-
 // server/src/index.ts
 init_realtime();
 init_sarahVoiceService();
-var GV_LOGIN_TOKEN_FILE = path17.join(repoRoot, "server", "data", "gv-login-token.txt");
+var GV_LOGIN_TOKEN_FILE = path20.join(repoRoot, "server", "data", "gv-login-token.txt");
 function getGvVncPort() {
   const n = Number(process.env.GV_VNC_PORT || 6080);
   return Number.isFinite(n) && n > 0 ? n : 6080;
@@ -24911,10 +25902,10 @@ function createApp() {
   });
   const buildLiveWatchdogPayload = async () => {
     const gv = await getGvWatchdogStatus();
-    const tmpDir = process.platform === "win32" ? os.tmpdir() : "/tmp";
-    const callStatePath = path17.join(tmpDir, "sarah-call-state.json");
-    const missedPngPath = path17.join(tmpDir, "missed-call-debug.png");
-    const liveStatusPngPath = path17.join(tmpDir, "gv-live-status.png");
+    const tmpDir = process.platform === "win32" ? os2.tmpdir() : "/tmp";
+    const callStatePath = path20.join(tmpDir, "sarah-call-state.json");
+    const missedPngPath = path20.join(tmpDir, "missed-call-debug.png");
+    const liveStatusPngPath = path20.join(tmpDir, "gv-live-status.png");
     let liveCallState = { status: "IDLE" };
     if (existsSync7(callStatePath)) {
       try {
@@ -24929,7 +25920,7 @@ function createApp() {
       missedCallDebugScreenshot: existsSync7(missedPngPath) ? missedPngPath : null,
       liveStatusScreenshot: existsSync7(liveStatusPngPath) ? liveStatusPngPath : null
     };
-    const reportPath = path17.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
+    const reportPath = path20.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
     if (existsSync7(reportPath)) {
       try {
         const parsed = JSON.parse(readFileSync7(reportPath, "utf8"));
@@ -25073,15 +26064,15 @@ function createApp() {
   app.use("/vault", vaultMagicReconnectRouter);
   app.use("/go", publicTrackingRouter);
   app.use("/api/go", publicTrackingRouter);
-  const rootPublicMediaDir = path17.join(repoRoot, "public", "media");
+  const rootPublicMediaDir = path20.join(repoRoot, "public", "media");
   if (existsSync7(rootPublicMediaDir)) {
     app.use("/media", express.static(rootPublicMediaDir, { maxAge: "7d" }));
   }
-  const mediaDir = path17.join(repoRoot, "server", "public", "media");
+  const mediaDir = path20.join(repoRoot, "server", "public", "media");
   if (existsSync7(mediaDir)) {
     app.use("/media", express.static(mediaDir, { maxAge: "7d" }));
   }
-  const widgetDir = path17.join(repoRoot, "server", "public");
+  const widgetDir = path20.join(repoRoot, "server", "public");
   if (existsSync7(widgetDir)) {
     app.use("/widget", express.static(widgetDir, { maxAge: "1h" }));
   }
@@ -25098,13 +26089,14 @@ function createApp() {
   app.use("/api/media-machine", mediaMachineRouter);
   app.use("/api/media", mediaMachineRouter);
   app.use("/api/vault", tokenVaultAdminRouter);
+  app.use("/api/ops", opsControlRouter);
   app.use("/api", api);
-  const dist = path17.join(repoRoot, "client", "dist");
-  const clientPublic = path17.join(repoRoot, "client", "public");
+  const dist = path20.join(repoRoot, "client", "dist");
+  const clientPublic = path20.join(repoRoot, "client", "public");
   app.use(
     express.static(dist, {
       setHeaders(res, filePath) {
-        if (filePath.includes(`${path17.sep}assets${path17.sep}`)) {
+        if (filePath.includes(`${path20.sep}assets${path20.sep}`)) {
           res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
         } else if (filePath.endsWith("index.html")) {
           res.setHeader("Cache-Control", "no-cache");
@@ -25122,7 +26114,7 @@ function createApp() {
   }
   app.use((req, res, next) => {
     if (req.path.startsWith("/api")) return next();
-    const indexHtml = path17.join(dist, "index.html");
+    const indexHtml = path20.join(dist, "index.html");
     if (!existsSync7(indexHtml)) return next();
     res.setHeader("Cache-Control", "no-cache");
     res.sendFile("index.html", { root: dist });
@@ -25214,9 +26206,9 @@ function attachSarahWebSocket(server) {
   });
   return wss;
 }
-var entryFile = path17.resolve(fileURLToPath12(import.meta.url)).toLowerCase();
-var argvFile = process.argv[1] ? path17.resolve(process.argv[1]).toLowerCase() : "";
-var pm2ExecFile = process.env.pm_exec_path ? path17.resolve(process.env.pm_exec_path).toLowerCase() : "";
+var entryFile = path20.resolve(fileURLToPath13(import.meta.url)).toLowerCase();
+var argvFile = process.argv[1] ? path20.resolve(process.argv[1]).toLowerCase() : "";
+var pm2ExecFile = process.env.pm_exec_path ? path20.resolve(process.env.pm_exec_path).toLowerCase() : "";
 var isMain2 = process.env.NODE_ENV !== "test" && (entryFile === argvFile || entryFile === pm2ExecFile || argvFile.includes("processcontainer"));
 if (isMain2) {
   const app = createApp();
@@ -25259,6 +26251,10 @@ if (isMain2) {
       startEricaHourlyScheduler2();
     }).catch((err) => console.error("Erica Agent Manager scheduler error:", err?.message));
     startSarahMorningShiftScheduler();
+    try {
+      ensureOpsMasterPin();
+    } catch {
+    }
     setTimeout(() => {
       void seedVaultFromEnv().then((r) => console.log(`[Universal Token Vault] Auto-seeded providers: [${r.seededProviders.join(", ")}]`)).catch(() => {
       });

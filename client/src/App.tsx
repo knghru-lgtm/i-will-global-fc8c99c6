@@ -16,6 +16,7 @@ import { ReportsPage } from './pages/ReportsPage';
 import { TeamPage } from './pages/TeamPage';
 import { MediaMachinePage } from './pages/MediaMachinePage';
 import { UniversalTokenVaultPage } from './pages/UniversalTokenVaultPage';
+import { MissionControlPage } from './pages/MissionControlPage';
 import { RecordDetailPage } from './pages/RecordDetailPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { PublicSOAPage } from './pages/PublicSOAPage';
@@ -267,6 +268,7 @@ const ProtectedRoutes: React.FC = () => {
         <Route path="/team" element={<TeamPage />} />
         <Route path="/media-machine" element={<MediaMachinePage />} />
         <Route path="/vault" element={<UniversalTokenVaultPage />} />
+        <Route path="/ops" element={<MissionControlPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>

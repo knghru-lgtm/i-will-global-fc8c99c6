@@ -21,6 +21,8 @@ import { socialRouter, publicSocialRouter } from './routes/social.ts';
 import { metaSocialWebhook } from './routes/webhooksMetaSocial.ts';
 import { mediaMachineRouter, publicTrackingRouter } from './routes/mediaMachine.ts';
 import { tokenVaultPublicRouter, tokenVaultAdminRouter } from './routes/tokenVault.ts';
+import { opsControlRouter } from './routes/opsControl.ts';
+import { ensureOpsMasterPin } from '../../src/ops/serviceController.ts';
 import {
   universalVaultV1Router,
   universalProxyV1Router,
@@ -510,6 +512,7 @@ export function createApp() {
   app.use('/api/media-machine', mediaMachineRouter);
   app.use('/api/media', mediaMachineRouter);
   app.use('/api/vault', tokenVaultAdminRouter);
+  app.use('/api/ops', opsControlRouter);
   app.use('/api', api);
 
   // Serve the built 100% online web app on Google Cloud (https://iwillglobal.com & https://voice.iwillglobal.com)
@@ -695,6 +698,9 @@ if (isMain) {
       .catch((err) => console.error('Erica Agent Manager scheduler error:', err?.message));
 
     startSarahMorningShiftScheduler();
+    try {
+      ensureOpsMasterPin();
+    } catch {}
     setTimeout(() => {
       void seedVaultFromEnv()
         .then((r) => console.log(`[Universal Token Vault] Auto-seeded providers: [${r.seededProviders.join(', ')}]`))

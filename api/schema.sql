@@ -708,4 +708,20 @@ CREATE INDEX IF NOT EXISTS idx_v_tok_hash ON vault_universal_tokens(token_hash);
 CREATE INDEX IF NOT EXISTS idx_v_tok_tenant ON vault_universal_tokens(tenant_id, active);
 CREATE INDEX IF NOT EXISTS idx_v_usage_tenant_date ON vault_usage_ledger(tenant_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_v_pool_tenant_prov ON vault_upstream_key_pool(tenant_id, provider, priority ASC);
+
+-- ============================================================================
+-- MASTER MISSION CONTROL & APP SERVICING AUDIT LOG
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS ops_service_audit_log (
+  id TEXT PRIMARY KEY,
+  actor_email TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target TEXT,
+  params_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  ok BOOLEAN NOT NULL DEFAULT TRUE,
+  result_summary TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_ops_audit_created ON ops_service_audit_log(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_social_playbook_active ON social_winning_playbook(dimension, active, win_rate_lift DESC);
