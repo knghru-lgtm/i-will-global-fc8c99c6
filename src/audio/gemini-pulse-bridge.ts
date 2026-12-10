@@ -91,36 +91,51 @@ export function setupZeroLagPulseAudioTopology(): void {
       { stdio: 'ignore', env }
     );
 
-    const existingModules = execSync('pactl list short modules', { env }).toString();
-    for (const line of existingModules.split('\n')) {
-      if (
-        line.includes(CALLER_SINK) ||
-        line.includes(SARAH_OUT_SINK) ||
-        line.includes(SARAH_VIRTUAL_MIC) ||
-        line.includes('virtual_speaker') ||
-        line.includes('SarahCloudNullSink')
-      ) {
-        const modId = line.trim().split(/\s+/)[0];
-        if (modId) {
-          try {
-            execSync(`pactl unload-module ${modId}`, { stdio: 'ignore', env });
-          } catch {}
+    const existingSinks = execSync('pactl list short sinks 2>/dev/null || true', { env }).toString();
+    const existingSources = execSync('pactl list short sources 2>/dev/null || true', { env }).toString();
+    const hasDuplicates =
+      existingSinks.includes(`${CALLER_SINK}.2`) ||
+      existingSinks.includes(`${SARAH_OUT_SINK}.2`) ||
+      existingSources.includes(`${SARAH_VIRTUAL_MIC}.2`);
+    const alreadyClean48k =
+      !hasDuplicates &&
+      existingSinks.includes(`\t${CALLER_SINK}\t`) &&
+      existingSinks.includes(`\t${SARAH_OUT_SINK}\t`) &&
+      existingSources.includes(`\t${SARAH_VIRTUAL_MIC}\t`) &&
+      existingSinks.includes('48000Hz');
+
+    if (!alreadyClean48k) {
+      const existingModules = execSync('pactl list short modules', { env }).toString();
+      for (const line of existingModules.split('\n')) {
+        if (
+          line.includes(CALLER_SINK) ||
+          line.includes(SARAH_OUT_SINK) ||
+          line.includes(SARAH_VIRTUAL_MIC) ||
+          line.includes('virtual_speaker') ||
+          line.includes('SarahCloudNullSink')
+        ) {
+          const modId = line.trim().split(/\s+/)[0];
+          if (modId) {
+            try {
+              execSync(`pactl unload-module ${modId}`, { stdio: 'ignore', env });
+            } catch {}
+          }
         }
       }
-    }
 
-    execSync(
-      `pactl load-module module-null-sink sink_name=${CALLER_SINK} rate=16000 channels=1 sink_properties=device.description="Caller_From_GoogleVoice"`,
-      { env }
-    );
-    execSync(
-      `pactl load-module module-null-sink sink_name=${SARAH_OUT_SINK} rate=24000 channels=1 sink_properties=device.description="Sarah_Vindemiatrix_Output"`,
-      { env }
-    );
-    execSync(
-      `pactl load-module module-remap-source master=${SARAH_OUT_SINK}.monitor source_name=${SARAH_VIRTUAL_MIC} source_properties=device.description="Sarah_Virtual_Mic"`,
-      { env }
-    );
+      execSync(
+        `pactl load-module module-null-sink sink_name=${CALLER_SINK} rate=48000 channels=1 format=s16le sink_properties=device.description="Caller_From_GoogleVoice"`,
+        { env }
+      );
+      execSync(
+        `pactl load-module module-null-sink sink_name=${SARAH_OUT_SINK} rate=48000 channels=1 format=s16le sink_properties=device.description="Sarah_Vindemiatrix_Output"`,
+        { env }
+      );
+      execSync(
+        `pactl load-module module-remap-source master=${SARAH_OUT_SINK}.monitor source_name=${SARAH_VIRTUAL_MIC} rate=48000 channels=1 format=s16le source_properties=device.description="Sarah_Virtual_Mic"`,
+        { env }
+      );
+    }
 
     execSync(`pactl set-sink-mute ${CALLER_SINK} 0 && pactl set-sink-volume ${CALLER_SINK} 65536`, {
       env,
@@ -141,7 +156,7 @@ export function setupZeroLagPulseAudioTopology(): void {
     process.env.PULSE_LATENCY_MSEC = '10';
 
     console.log(
-      `[PulseAudio] Zero-lag topology locked: ${CALLER_SINK}.monitor (16kHz) <-> ${SARAH_VIRTUAL_MIC} (24kHz ${VOICE_PROFILE})`
+      `[PulseAudio] 48kHz Zero-lag topology locked: ${CALLER_SINK}.monitor <-> ${SARAH_VIRTUAL_MIC} (${VOICE_PROFILE})`
     );
   } catch (err: any) {
     console.error('[PulseAudio Setup Error]', err.message);

@@ -97,6 +97,110 @@ export async function launchSarahExclusiveBrowser(): Promise<{
   browser: Browser;
   page: Page;
 }> {
+  // 0. Bind internal /health/live & /health/deep IMMEDIATELY so iwg-overlord never kills Sarah mid-boot
+  let primaryPageRef: Page | null = null;
+  let cdpActiveFocusPinned = false;
+  let lastCallCatcherHeartbeatAt = Date.now();
+  let bootFinished = false;
+  const bootStartedAt = Date.now();
+
+  const liveHealthPort = Number(process.env.SARAH_LIVE_HEALTH_PORT || 4098);
+  const liveHealthServer = http.createServer(async (req, res) => {
+    if (req.url !== '/health/live' && req.url !== '/health/deep') {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Not found' }));
+      return;
+    }
+    const state = readSarahState();
+    if (!bootFinished || !primaryPageRef) {
+      const bootElapsedMs = Date.now() - bootStartedAt;
+      res.writeHead(bootElapsedMs < 45000 ? 200 : 503, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: bootElapsedMs < 45000,
+          booting: true,
+          bootElapsedMs,
+          voiceProfile: VOICE_PROFILE,
+          line: '+14803319455',
+          inActiveCall: Boolean(state.activeCallInProgress),
+          lastCallCatcherHeartbeatMs: 0,
+          checkedAtIso: new Date().toISOString(),
+        })
+      );
+      return;
+    }
+    try {
+      const pageProbe = (await Promise.race([
+        primaryPageRef.evaluate(() => ({
+          url: location.href,
+          readyState: document.readyState,
+          visibilityState: document.visibilityState,
+          webLockActive: Boolean((window as any).__SARAH_WEBLOCK_ACTIVE__),
+          hasSilentAudio: Boolean((window as any).__SARAH_SILENT_AUDIO_CTX__),
+          callCatcherActive: Boolean((window as any).__sarahCallCatcherActive),
+          antiHangupGuard: (window as any).__SARAH_ANTI_HANGUP_GUARD__ || 'INACTIVE',
+        })),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('page.evaluate timeout (4000ms)')), 4000)),
+      ])) as any;
+
+      const isLoggedIn =
+        typeof pageProbe?.url === 'string' &&
+        pageProbe.url.includes('voice.google.com') &&
+        !pageProbe.url.includes('accounts.google.com') &&
+        !pageProbe.url.includes('/about');
+      const loggedOut =
+        typeof pageProbe?.url === 'string' &&
+        (pageProbe.url.includes('accounts.google.com') || pageProbe.url.includes('workspace.google.com'));
+
+      if (pageProbe?.callCatcherActive) {
+        lastCallCatcherHeartbeatAt = Date.now();
+      }
+      const lastCallCatcherHeartbeatMs = Date.now() - lastCallCatcherHeartbeatAt;
+      const geminiKeyReady = Boolean(
+        process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || process.env.GOOGLE_API_KEY
+      );
+      const ok = Boolean(isLoggedIn && pageProbe?.readyState === 'complete');
+      res.writeHead(ok ? 200 : 503, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok,
+          booting: false,
+          voiceProfile: VOICE_PROFILE,
+          line: '+14803319455',
+          isLoggedIn,
+          loggedOut,
+          cdpActiveFocus: cdpActiveFocusPinned,
+          geminiKeyReady,
+          callCatcherActive: Boolean(pageProbe?.callCatcherActive),
+          lastCallCatcherHeartbeatMs,
+          inActiveCall: Boolean(state.activeCallInProgress),
+          page: pageProbe,
+          activeCallInProgress: state.activeCallInProgress,
+          totalCallsAnswered: state.totalCallsAnswered,
+          totalMissedOrFailed: state.totalMissedOrFailed,
+          checkedAtIso: new Date().toISOString(),
+        })
+      );
+    } catch (err: any) {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: false,
+          inActiveCall: Boolean(state.activeCallInProgress),
+          lastCallCatcherHeartbeatMs: Date.now() - lastCallCatcherHeartbeatAt,
+          error: err?.message || String(err),
+          checkedAtIso: new Date().toISOString(),
+        })
+      );
+    }
+  });
+  liveHealthServer.on('error', (err: any) => {
+    console.warn(`[Sarah Daemon] /health/live port ${liveHealthPort} bind warning:`, err?.message || err);
+  });
+  liveHealthServer.listen(liveHealthPort, '127.0.0.1', () => {
+    console.log(`[Sarah Daemon] Internal /health/deep listening on http://127.0.0.1:${liveHealthPort}/health/deep`);
+  });
+
   await enforceExclusiveSarahCallOwnership();
   fs.mkdirSync(USER_DATA_DIR, { recursive: true });
   try {
@@ -181,8 +285,8 @@ export async function launchSarahExclusiveBrowser(): Promise<{
 
   const existingPages = await browser.pages();
   const primaryPage = existingPages.length > 0 ? existingPages[0] : await browser.newPage();
+  primaryPageRef = primaryPage;
 
-  let cdpActiveFocusPinned = false;
   let primaryCdp: any = null;
   const applyCdpForegroundPinning = async () => {
     try {
@@ -356,6 +460,39 @@ export async function launchSarahExclusiveBrowser(): Promise<{
 
   // 3. Attach 700ms Bulletproof Single-Click Call Pickup, Anti-Hangup DOM Guard, & Duration Auditor
   await attachBulletproofCallPickup(primaryPage, context);
+  bootFinished = true;
+  lastCallCatcherHeartbeatAt = Date.now();
+
+  // Trusted CDP hardware click backup + reload-proof heartbeat loop (every 650ms)
+  let lastHardwareClickMs = 0;
+  setInterval(async () => {
+    try {
+      const state = readSarahState();
+      const box = await primaryPage.evaluate(() => {
+        if ((window as any).__sarahCallCatcherActive) {
+          (window as any).__sarahCallCatcherLastBeat = Date.now();
+        }
+        const incoming =
+          document.querySelector('gv-incoming-call button[gv-test-id="in-call-pickup-call"]') ||
+          document.querySelector('gv-incoming-call button.pickup-call-button') ||
+          document.querySelector('gv-incoming-call button[aria-label*="Answer" i]') ||
+          document.querySelector('button[gv-test-id="in-call-pickup-call"]');
+        if (!incoming) return { catcher: Boolean((window as any).__sarahCallCatcherActive), rect: null };
+        const r = incoming.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return { catcher: Boolean((window as any).__sarahCallCatcherActive), rect: null };
+        return {
+          catcher: Boolean((window as any).__sarahCallCatcherActive),
+          rect: { x: r.left + r.width / 2, y: r.top + r.height / 2 },
+        };
+      });
+      if (box?.catcher) lastCallCatcherHeartbeatAt = Date.now();
+      if (box?.rect && !state.activeCallInProgress && Date.now() - lastHardwareClickMs > 2500) {
+        lastHardwareClickMs = Date.now();
+        console.log(`[Sarah CDP Hardware Click] Incoming call detected at (${Math.round(box.rect.x)}, ${Math.round(box.rect.y)}) — dispatching trusted mouse click!`);
+        await primaryPage.mouse.click(box.rect.x, box.rect.y, { delay: 25 });
+      }
+    } catch {}
+  }, 650);
 
   // 4. Wire Zero-Lag Gemini Live (Vindemiatrix) Audio Bridge to Active Call State
   const vindemiatrixBridge = new GeminiVindemiatrixCallBridge({
@@ -455,74 +592,6 @@ export async function launchSarahExclusiveBrowser(): Promise<{
       }),
     }).catch(() => {});
   }, 6000);
-
-  // Expose internal /health/live & /health/deep heartbeat endpoints on 127.0.0.1:4098 for iwg-overlord
-  const liveHealthPort = Number(process.env.SARAH_LIVE_HEALTH_PORT || 4098);
-  const liveHealthServer = http.createServer(async (req, res) => {
-    if (req.url !== '/health/live' && req.url !== '/health/deep') {
-      res.writeHead(404, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: false, error: 'Not found' }));
-      return;
-    }
-    try {
-      const state = readSarahState();
-      const pageProbe = await Promise.race([
-        primaryPage.evaluate(() => ({
-          url: location.href,
-          readyState: document.readyState,
-          visibilityState: document.visibilityState,
-          webLockActive: Boolean((window as any).__SARAH_WEBLOCK_ACTIVE__),
-          hasSilentAudio: Boolean((window as any).__SARAH_SILENT_AUDIO_CTX__),
-          callCatcherActive: Boolean((window as any).__sarahCallCatcherActive),
-          antiHangupGuard: (window as any).__SARAH_ANTI_HANGUP_GUARD__ || 'INACTIVE',
-        })),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('page.evaluate timeout (10000ms)')), 10000)),
-      ]) as any;
-
-      const isLoggedIn =
-        typeof pageProbe?.url === 'string' &&
-        pageProbe.url.includes('voice.google.com') &&
-        !pageProbe.url.includes('accounts.google.com') &&
-        !pageProbe.url.includes('/about');
-
-      const geminiKeyReady = Boolean(
-        process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || process.env.GOOGLE_API_KEY
-      );
-      const ok = Boolean(isLoggedIn && pageProbe?.readyState === 'complete');
-      res.writeHead(ok ? 200 : 503, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          ok,
-          voiceProfile: VOICE_PROFILE,
-          line: '+14803319455',
-          isLoggedIn,
-          cdpActiveFocus: cdpActiveFocusPinned,
-          geminiKeyReady,
-          callCatcherActive: Boolean(pageProbe?.callCatcherActive),
-          page: pageProbe,
-          activeCallInProgress: state.activeCallInProgress,
-          totalCallsAnswered: state.totalCallsAnswered,
-          totalMissedOrFailed: state.totalMissedOrFailed,
-          checkedAtIso: new Date().toISOString(),
-        })
-      );
-    } catch (err: any) {
-      res.writeHead(503, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          ok: false,
-          error: err?.message || String(err),
-          checkedAtIso: new Date().toISOString(),
-        })
-      );
-    }
-  });
-  liveHealthServer.on('error', (err: any) => {
-    console.warn(`[Sarah Daemon] /health/live port ${liveHealthPort} bind warning:`, err?.message || err);
-  });
-  liveHealthServer.listen(liveHealthPort, '127.0.0.1', () => {
-    console.log(`[Sarah Daemon] Internal /health/live heartbeat listening on http://127.0.0.1:${liveHealthPort}/health/live`);
-  });
 
   console.log(
     `[Sarah Daemon] Live! Exclusive Google Voice Pickup + Gemini ${VOICE_PROFILE} Audio Bridge active.`
