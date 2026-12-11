@@ -725,3 +725,25 @@ CREATE TABLE IF NOT EXISTS ops_service_audit_log (
 
 CREATE INDEX IF NOT EXISTS idx_ops_audit_created ON ops_service_audit_log(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_social_playbook_active ON social_winning_playbook(dimension, active, win_rate_lift DESC);
+
+-- ============================================================================
+-- ZERO-DUPLICATE PERCEPTUAL IMAGE LOCK VAULT (SHA-256 + 64-BIT dHash)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS social_used_image_vault (
+  id TEXT PRIMARY KEY,
+  raw_sha256 TEXT NOT NULL UNIQUE,
+  final_sha256 TEXT NOT NULL UNIQUE,
+  perceptual_dhash_64 TEXT NOT NULL,
+  ethnic_group TEXT NOT NULL,
+  activity_slug TEXT NOT NULL,
+  setting_slug TEXT NOT NULL,
+  camera_style TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  remote_post_id TEXT,
+  file_path TEXT,
+  burned_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_social_vault_dhash ON social_used_image_vault(perceptual_dhash_64);
+CREATE INDEX IF NOT EXISTS idx_social_vault_scene ON social_used_image_vault(activity_slug, setting_slug, burned_at DESC);
+CREATE INDEX IF NOT EXISTS idx_social_vault_platform ON social_used_image_vault(platform, burned_at DESC);

@@ -10625,10 +10625,10 @@ import express from "express";
 import cors from "cors";
 import http from "node:http";
 import net from "node:net";
-import os2 from "node:os";
+import os3 from "node:os";
 import { WebSocketServer } from "ws";
 import { existsSync as existsSync7, readFileSync as readFileSync7 } from "node:fs";
-import path20 from "node:path";
+import path21 from "node:path";
 import { fileURLToPath as fileURLToPath13 } from "node:url";
 
 // server/src/routes/records.ts
@@ -18799,7 +18799,7 @@ metaSocialWebhook.get("/meta-social/oauth/callback", async (req, res) => {
 // server/src/routes/mediaMachine.ts
 init_db();
 import { Router as Router10 } from "express";
-import crypto8 from "node:crypto";
+import crypto10 from "node:crypto";
 
 // src/media-engine/strategist.ts
 init_db();
@@ -19604,7 +19604,8 @@ Return STRICT JSON:
 
 // src/media-engine/publisherPipeline.ts
 init_db();
-import crypto4 from "node:crypto";
+import crypto6 from "node:crypto";
+import fs10 from "node:fs";
 
 // src/media-engine/studio/mediaStudio.ts
 import fs7 from "node:fs";
@@ -20256,70 +20257,872 @@ async function renderShortFormReel(params) {
   };
 }
 
+// src/media-engine/uniquenessGuard.ts
+init_db();
+import crypto5 from "node:crypto";
+import fs9 from "node:fs";
+import os from "node:os";
+import path15 from "node:path";
+import { execFile as execFile3 } from "node:child_process";
+import { promisify as promisify3 } from "node:util";
+
+// src/universal-vault/envelopeCrypto.ts
+init_db();
+import crypto4 from "node:crypto";
+import fs8 from "node:fs";
+import path14 from "node:path";
+import { fileURLToPath as fileURLToPath9 } from "node:url";
+var __dirname7 = path14.dirname(fileURLToPath9(import.meta.url));
+var UNIVERSAL_VAULT_ROOT = path14.basename(__dirname7) === "api" ? path14.resolve(__dirname7, "..") : path14.resolve(__dirname7, "..", "..");
+var PUBLIC_CLOUD_BASE_URL = "https://voice.iwillglobal.com";
+var PLAN_QUOTAS = {
+  starter: { monthlyQuota: 25e3, ratePerMin: 60, priceUsd: 29 },
+  growth: { monthlyQuota: 25e4, ratePerMin: 300, priceUsd: 99 },
+  enterprise: { monthlyQuota: 2e6, ratePerMin: 2e3, priceUsd: 399 },
+  internal_root: { monthlyQuota: 999999999, ratePerMin: 1e4, priceUsd: 0 }
+};
+function asRows(res) {
+  if (Array.isArray(res)) return res;
+  if (Array.isArray(res?.rows)) return res.rows;
+  return [];
+}
+function ensureMasterKekHex() {
+  const existing = String(process.env.VAULT_MASTER_KEK_HEX || "").trim();
+  if (/^[0-9a-fA-F]{64}$/.test(existing)) return existing;
+  const envPath = path14.join(UNIVERSAL_VAULT_ROOT, ".env");
+  try {
+    if (fs8.existsSync(envPath)) {
+      const raw = fs8.readFileSync(envPath, "utf8");
+      const m = raw.match(/^VAULT_MASTER_KEK_HEX=["']?([0-9a-fA-F]{64})["']?$/m);
+      if (m) {
+        process.env.VAULT_MASTER_KEK_HEX = m[1];
+        return m[1];
+      }
+    }
+  } catch {
+  }
+  const generated = crypto4.randomBytes(32).toString("hex");
+  process.env.VAULT_MASTER_KEK_HEX = generated;
+  try {
+    fs8.appendFileSync(envPath, `
+VAULT_MASTER_KEK_HEX="${generated}"
+`, "utf8");
+    try {
+      fs8.chmodSync(envPath, 384);
+    } catch {
+    }
+  } catch {
+  }
+  return generated;
+}
+function sha256(val) {
+  return crypto4.createHash("sha256").update(val, "utf8").digest("hex");
+}
+function aesGcmEncrypt(plaintext, key32) {
+  const iv = crypto4.randomBytes(12);
+  const cipher = crypto4.createCipheriv("aes-256-gcm", key32, iv);
+  const enc = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  return {
+    ciphertextB64: enc.toString("base64"),
+    ivHex: iv.toString("hex"),
+    tagHex: cipher.getAuthTag().toString("hex")
+  };
+}
+function aesGcmDecrypt(ciphertextB64, ivHex, tagHex, key32) {
+  const decipher = crypto4.createDecipheriv("aes-256-gcm", key32, Buffer.from(ivHex, "hex"));
+  decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+  return Buffer.concat([decipher.update(Buffer.from(ciphertextB64, "base64")), decipher.final()]);
+}
+function generateWrappedTenantDek() {
+  const kek = Buffer.from(ensureMasterKekHex(), "hex");
+  const plainDek = crypto4.randomBytes(32);
+  const wrapped = aesGcmEncrypt(plainDek, kek);
+  return {
+    plainDek,
+    encrypted_dek: wrapped.ciphertextB64,
+    dek_iv_hex: wrapped.ivHex,
+    dek_tag_hex: wrapped.tagHex
+  };
+}
+function unwrapTenantDek(encrypted_dek, dek_iv_hex, dek_tag_hex) {
+  const kek = Buffer.from(ensureMasterKekHex(), "hex");
+  return aesGcmDecrypt(encrypted_dek, dek_iv_hex, dek_tag_hex, kek);
+}
+function encryptWithTenantDek(payload, plainDek) {
+  const enc = aesGcmEncrypt(Buffer.from(JSON.stringify(payload), "utf8"), plainDek);
+  return {
+    encrypted_secret: enc.ciphertextB64,
+    secret_iv_hex: enc.ivHex,
+    secret_tag_hex: enc.tagHex
+  };
+}
+function decryptWithTenantDek(encrypted_secret, secret_iv_hex, secret_tag_hex, plainDek) {
+  const buf = aesGcmDecrypt(encrypted_secret, secret_iv_hex, secret_tag_hex, plainDek);
+  return JSON.parse(buf.toString("utf8"));
+}
+async function getTenantById(tenantId) {
+  const rows = asRows(await q("SELECT * FROM vault_tenants WHERE id = $1 LIMIT 1", [tenantId]).catch(() => []));
+  return rows[0] || null;
+}
+async function getTenantBySlug(slug) {
+  const rows = asRows(await q("SELECT * FROM vault_tenants WHERE slug = $1 LIMIT 1", [slug]).catch(() => []));
+  return rows[0] || null;
+}
+async function upsertTenantConnection(params) {
+  const tenant = await getTenantById(params.tenantId);
+  if (!tenant) throw new Error(`Tenant ${params.tenantId} not found`);
+  const dek = unwrapTenantDek(tenant.encrypted_dek, tenant.dek_iv_hex, tenant.dek_tag_hex);
+  const enc = encryptWithTenantDek(params.secretPayload, dek);
+  const connId = `vconn_${tenant.slug.replace(/[^a-z0-9]/g, "").slice(0, 8)}_${params.provider.replace(/[^a-z0-9]/g, "")}_${crypto4.randomBytes(3).toString("hex")}`;
+  await q(
+    `INSERT INTO vault_provider_connections
+       (id, tenant_id, provider, display_name, auth_type, base_url, encrypted_secret, secret_iv_hex, secret_tag_hex,
+        byo_oauth_client_id, scopes, expires_at, health_status, last_verified_at, last_error, ai_diagnosis, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13,now(),$14,$15,now())
+     ON CONFLICT (tenant_id, provider) DO UPDATE SET
+       display_name = EXCLUDED.display_name,
+       auth_type = EXCLUDED.auth_type,
+       base_url = COALESCE(EXCLUDED.base_url, vault_provider_connections.base_url),
+       encrypted_secret = EXCLUDED.encrypted_secret,
+       secret_iv_hex = EXCLUDED.secret_iv_hex,
+       secret_tag_hex = EXCLUDED.secret_tag_hex,
+       byo_oauth_client_id = COALESCE(EXCLUDED.byo_oauth_client_id, vault_provider_connections.byo_oauth_client_id),
+       scopes = EXCLUDED.scopes,
+       expires_at = EXCLUDED.expires_at,
+       health_status = EXCLUDED.health_status,
+       last_verified_at = now(),
+       last_error = EXCLUDED.last_error,
+       ai_diagnosis = EXCLUDED.ai_diagnosis,
+       updated_at = now()`,
+    [
+      connId,
+      params.tenantId,
+      params.provider,
+      params.displayName,
+      params.authType,
+      params.baseUrl || null,
+      enc.encrypted_secret,
+      enc.secret_iv_hex,
+      enc.secret_tag_hex,
+      params.byoOauthClientId || null,
+      JSON.stringify(params.scopes || []),
+      params.expiresAt || null,
+      params.healthStatus || "healthy",
+      params.lastError || null,
+      params.aiDiagnosis || null
+    ]
+  );
+  const saved = asRows(
+    await q("SELECT id FROM vault_provider_connections WHERE tenant_id = $1 AND provider = $2 LIMIT 1", [
+      params.tenantId,
+      params.provider
+    ])
+  );
+  if (params.hotSyncIfInternalRoot && tenant.plan_tier === "internal_root") {
+    hotSyncInternalRootEnv(params.provider, params.secretPayload);
+  }
+  return { id: saved[0]?.id || connId };
+}
+async function getDecryptedTenantConnection(tenantId, provider) {
+  const tenant = await getTenantById(tenantId);
+  if (!tenant) return null;
+  const rows = asRows(
+    await q("SELECT * FROM vault_provider_connections WHERE tenant_id = $1 AND provider = $2 LIMIT 1", [
+      tenantId,
+      provider
+    ]).catch(() => [])
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const dek = unwrapTenantDek(tenant.encrypted_dek, tenant.dek_iv_hex, tenant.dek_tag_hex);
+  const secret = decryptWithTenantDek(row.encrypted_secret, row.secret_iv_hex, row.secret_tag_hex, dek);
+  const scopes = Array.isArray(row.scopes) ? row.scopes : JSON.parse(String(row.scopes || "[]"));
+  return {
+    id: row.id,
+    tenant_id: row.tenant_id,
+    provider: row.provider,
+    display_name: row.display_name,
+    auth_type: row.auth_type,
+    base_url: row.base_url,
+    scopes,
+    expires_at: row.expires_at ? new Date(row.expires_at).toISOString() : null,
+    health_status: row.health_status,
+    secret
+  };
+}
+function upsertEnvVar(key, value) {
+  if (!value) return;
+  const envPath = path14.join(UNIVERSAL_VAULT_ROOT, ".env");
+  try {
+    let raw = fs8.existsSync(envPath) ? fs8.readFileSync(envPath, "utf8") : "";
+    const line = `${key}="${value.replace(/"/g, '\\"')}"`;
+    const re = new RegExp(`^${key}=.*$`, "m");
+    raw = re.test(raw) ? raw.replace(re, line) : `${raw.trimEnd()}
+${line}
+`;
+    fs8.writeFileSync(envPath, raw, "utf8");
+    try {
+      fs8.chmodSync(envPath, 384);
+    } catch {
+    }
+    process.env[key] = value;
+  } catch {
+  }
+}
+function hotSyncInternalRootEnv(provider, payload) {
+  if (provider === "meta" && payload.access_token) {
+    upsertEnvVar("FACEBOOK_PAGE_ACCESS_TOKEN", String(payload.access_token));
+    upsertEnvVar("INSTAGRAM_ACCESS_TOKEN", String(payload.access_token));
+  } else if (provider === "instagram" && payload.access_token) {
+    upsertEnvVar("INSTAGRAM_ACCESS_TOKEN", String(payload.access_token));
+  } else if (provider === "gemini" && payload.api_key) {
+    upsertEnvVar("GEMINI_API_KEY", String(payload.api_key));
+    upsertEnvVar("GOOGLE_GENAI_API_KEY", String(payload.api_key));
+  } else if (provider === "google_workspace") {
+    if (payload.access_token) upsertEnvVar("GOOGLE_ACCESS_TOKEN", String(payload.access_token));
+    if (payload.refresh_token) upsertEnvVar("GOOGLE_REFRESH_TOKEN", String(payload.refresh_token));
+  } else if (provider === "youtube") {
+    if (payload.access_token) upsertEnvVar("YOUTUBE_ACCESS_TOKEN", String(payload.access_token));
+    if (payload.refresh_token) upsertEnvVar("YOUTUBE_REFRESH_TOKEN", String(payload.refresh_token));
+  }
+}
+function ensureInternalHmacSecret() {
+  const existing = String(process.env.VAULT_INTERNAL_HMAC_SECRET || "").trim();
+  if (existing.length >= 32) return existing;
+  const envPath = path14.join(UNIVERSAL_VAULT_ROOT, ".env");
+  try {
+    if (fs8.existsSync(envPath)) {
+      const m = fs8.readFileSync(envPath, "utf8").match(/^VAULT_INTERNAL_HMAC_SECRET=["']?([^"'\r\n]+)["']?$/m);
+      if (m) {
+        process.env.VAULT_INTERNAL_HMAC_SECRET = m[1];
+        return m[1];
+      }
+    }
+  } catch {
+  }
+  const generated = crypto4.randomBytes(32).toString("hex");
+  process.env.VAULT_INTERNAL_HMAC_SECRET = generated;
+  try {
+    fs8.appendFileSync(envPath, `
+VAULT_INTERNAL_HMAC_SECRET="${generated}"
+`, "utf8");
+    try {
+      fs8.chmodSync(envPath, 384);
+    } catch {
+    }
+  } catch {
+  }
+  return generated;
+}
+async function mintTenantUniversalToken(params) {
+  const existing = asRows(
+    await q("SELECT * FROM vault_universal_tokens WHERE tenant_id = $1 AND label = $2 AND active = TRUE LIMIT 1", [
+      params.tenantId,
+      params.label
+    ]).catch(() => [])
+  );
+  if (existing[0] && !params.rotateIfExists) {
+    return { rawToken: null, record: existing[0], alreadyExisted: true };
+  }
+  const tenant = await getTenantById(params.tenantId);
+  const isInternalRoot = tenant?.plan_tier === "internal_root";
+  const envPrefix = params.environment || (isInternalRoot ? "iwg_inf" : "live");
+  const rawToken = `univ_${envPrefix}_${crypto4.randomBytes(24).toString("hex")}`;
+  const tokenPrefix = rawToken.slice(0, 22);
+  const tokenHash = sha256(rawToken);
+  const providers = params.allowedProviders?.length ? params.allowedProviders : ["*"];
+  const methods = params.allowedMethods?.length ? params.allowedMethods : ["GET", "POST", "PUT", "PATCH", "DELETE"];
+  const isEternal = params.isEternal !== void 0 ? params.isEternal : true;
+  const expiresAt = isEternal ? null : params.expiresAt || null;
+  const unlimitedQuota = params.unlimitedQuota !== void 0 ? params.unlimitedQuota : isInternalRoot;
+  const rpm = unlimitedQuota ? null : params.rateLimitPerMin ?? tenant?.rate_limit_per_min ?? 120;
+  if (existing[0]) {
+    await q(
+      `UPDATE vault_universal_tokens
+       SET environment = $2, token_prefix = $3, token_hash = $4, allowed_providers = $5::jsonb,
+           allowed_methods = $6::jsonb, rate_limit_per_min = $7, is_eternal = $8,
+           expires_at = $9, unlimited_quota = $10, active = TRUE
+       WHERE id = $1`,
+      [existing[0].id, envPrefix, tokenPrefix, tokenHash, JSON.stringify(providers), JSON.stringify(methods), rpm, isEternal, expiresAt, unlimitedQuota]
+    );
+    const updated = asRows(await q("SELECT * FROM vault_universal_tokens WHERE id = $1", [existing[0].id]));
+    return { rawToken, record: updated[0], alreadyExisted: false };
+  }
+  const id = `utok_${crypto4.randomBytes(5).toString("hex")}`;
+  await q(
+    `INSERT INTO vault_universal_tokens
+       (id, tenant_id, label, environment, token_prefix, token_hash, allowed_providers, allowed_methods, rate_limit_per_min, is_eternal, expires_at, unlimited_quota, active, created_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$12,TRUE,now())`,
+    [id, params.tenantId, params.label, envPrefix, tokenPrefix, tokenHash, JSON.stringify(providers), JSON.stringify(methods), rpm, isEternal, expiresAt, unlimitedQuota]
+  );
+  const inserted = asRows(await q("SELECT * FROM vault_universal_tokens WHERE id = $1", [id]));
+  return { rawToken, record: inserted[0], alreadyExisted: false };
+}
+async function verifyTenantUniversalToken(rawToken) {
+  const clean = String(rawToken || "").trim();
+  if (!/^univ_(live|test|iwg|iwg_inf)_[0-9a-f]+$/i.test(clean)) {
+    return { ok: false, error: "Invalid universal token format (expected univ_live_..., univ_test_..., univ_iwg_..., or univ_iwg_inf_...)" };
+  }
+  const hash = sha256(clean);
+  const rows = asRows(
+    await q("SELECT * FROM vault_universal_tokens WHERE token_hash = $1 AND active = TRUE LIMIT 1", [hash]).catch(() => [])
+  );
+  const token = rows[0];
+  if (!token) return { ok: false, error: "Universal token not found or revoked" };
+  if (!token.is_eternal && token.expires_at && new Date(token.expires_at).getTime() < Date.now()) {
+    return { ok: false, error: "Universal token has expired" };
+  }
+  const tenant = await getTenantById(token.tenant_id);
+  if (!tenant) return { ok: false, error: "Associated tenant not found" };
+  await q("UPDATE vault_universal_tokens SET last_used_at = now() WHERE id = $1", [token.id]).catch(() => {
+  });
+  return {
+    ok: true,
+    token: {
+      ...token,
+      is_eternal: token.is_eternal !== false,
+      unlimited_quota: Boolean(token.unlimited_quota) || tenant.plan_tier === "internal_root",
+      allowed_providers: Array.isArray(token.allowed_providers) ? token.allowed_providers : JSON.parse(String(token.allowed_providers || '["*"]')),
+      allowed_methods: Array.isArray(token.allowed_methods) ? token.allowed_methods : JSON.parse(String(token.allowed_methods || '["GET","POST","PUT","PATCH","DELETE"]'))
+    },
+    tenant
+  };
+}
+
+// src/media-engine/uniquenessGuard.ts
+var execFileAsync3 = promisify3(execFile3);
+var DHASH_SIMILARITY_THRESHOLD = 10;
+var DuplicateImageError = class extends Error {
+  code;
+  hammingDistance;
+  matchedVaultId;
+  constructor(message, code = "DUPLICATE_OR_SIMILAR_IMAGE_BLOCKED", meta) {
+    super(message);
+    this.name = "DuplicateImageError";
+    this.code = code;
+    this.hammingDistance = meta?.hammingDistance;
+    this.matchedVaultId = meta?.matchedVaultId;
+  }
+};
+function computeSha256(buf) {
+  return crypto5.createHash("sha256").update(buf).digest("hex");
+}
+function pixels9x8ToDHashHex(pixels) {
+  if (pixels.length < 72) {
+    throw new Error(`Expected 72 greyscale bytes (9x8), got ${pixels.length}`);
+  }
+  let bits = 0n;
+  for (let row = 0; row < 8; row++) {
+    for (let col = 0; col < 8; col++) {
+      const left = pixels[row * 9 + col];
+      const right = pixels[row * 9 + col + 1];
+      bits = bits << 1n | (left > right ? 1n : 0n);
+    }
+  }
+  return bits.toString(16).padStart(16, "0");
+}
+async function computePerceptualDHash64(input) {
+  const buf = typeof input === "string" ? fs9.readFileSync(input) : input;
+  try {
+    const modName = "sharp";
+    const sharpMod = await import(modName);
+    const sharpFn = sharpMod?.default || sharpMod;
+    if (typeof sharpFn === "function") {
+      const raw9x8 = await sharpFn(buf).greyscale().resize(9, 8, { fit: "fill" }).raw().toBuffer();
+      return pixels9x8ToDHashHex(raw9x8);
+    }
+  } catch {
+  }
+  const tmpFile = typeof input === "string" ? input : path15.join(os.tmpdir(), `iwg-dhash-${crypto5.randomBytes(6).toString("hex")}.bin`);
+  const shouldClean = typeof input !== "string";
+  try {
+    if (shouldClean) fs9.writeFileSync(tmpFile, buf);
+    const { stdout } = await execFileAsync3(
+      "ffmpeg",
+      ["-v", "error", "-i", tmpFile, "-vf", "scale=9:8:flags=area,format=gray", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
+      { encoding: "buffer", maxBuffer: 1024 * 1024, timeout: 8e3 }
+    );
+    if (Buffer.isBuffer(stdout) && stdout.length >= 72) {
+      return pixels9x8ToDHashHex(stdout.subarray(0, 72));
+    }
+  } catch {
+  } finally {
+    if (shouldClean) {
+      try {
+        fs9.rmSync(tmpFile, { force: true });
+      } catch {
+      }
+    }
+  }
+  const fallback = Buffer.alloc(72);
+  const step = Math.max(1, Math.floor(buf.length / 72));
+  for (let i = 0; i < 72; i++) {
+    fallback[i] = buf[i * step % buf.length] || 0;
+  }
+  return pixels9x8ToDHashHex(fallback);
+}
+function hammingDistance64(hexA, hexB) {
+  const a = BigInt(`0x${String(hexA || "0").replace(/[^0-9a-f]/gi, "").padStart(16, "0").slice(0, 16)}`);
+  const b = BigInt(`0x${String(hexB || "0").replace(/[^0-9a-f]/gi, "").padStart(16, "0").slice(0, 16)}`);
+  let x = a ^ b;
+  let dist = 0;
+  while (x > 0n) {
+    dist += Number(x & 1n);
+    x >>= 1n;
+  }
+  return dist;
+}
+var vaultTableEnsured = false;
+async function ensureImageVaultTable() {
+  if (vaultTableEnsured) return;
+  await q(`
+    CREATE TABLE IF NOT EXISTS social_used_image_vault (
+      id TEXT PRIMARY KEY,
+      raw_sha256 TEXT NOT NULL UNIQUE,
+      final_sha256 TEXT NOT NULL UNIQUE,
+      perceptual_dhash_64 TEXT NOT NULL,
+      ethnic_group TEXT NOT NULL,
+      activity_slug TEXT NOT NULL,
+      setting_slug TEXT NOT NULL,
+      camera_style TEXT NOT NULL,
+      platform TEXT NOT NULL,
+      remote_post_id TEXT,
+      file_path TEXT,
+      burned_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `).catch(() => {
+  });
+  vaultTableEnsured = true;
+}
+async function verifyAndBurn(params) {
+  await ensureImageVaultTable();
+  const finalBuf = params.finalBuffer || (params.filePath && fs9.existsSync(params.filePath) ? fs9.readFileSync(params.filePath) : null);
+  if (!finalBuf || finalBuf.length === 0) {
+    throw new DuplicateImageError("Image buffer or readable filePath is required for uniqueness verification.", "MISSING_IMAGE_BUFFER");
+  }
+  const rawBuf = params.rawBuffer || finalBuf;
+  const rawSha256 = computeSha256(rawBuf);
+  const finalSha256 = computeSha256(finalBuf);
+  const perceptualDhash64 = await computePerceptualDHash64(finalBuf);
+  const exactRows = asRows(
+    await q(
+      `SELECT id, platform, perceptual_dhash_64 FROM social_used_image_vault
+       WHERE raw_sha256 = $1 OR final_sha256 = $2 OR raw_sha256 = $2 OR final_sha256 = $1
+       LIMIT 1`,
+      [rawSha256, finalSha256]
+    )
+  );
+  if (exactRows[0]) {
+    throw new DuplicateImageError(
+      `DUPLICATE_OR_SIMILAR_IMAGE_BLOCKED: Exact SHA-256 match against vault ${exactRows[0].id} (platform=${exactRows[0].platform}, Hamming distance = 0).`,
+      "DUPLICATE_OR_SIMILAR_IMAGE_BLOCKED",
+      { hammingDistance: 0, matchedVaultId: exactRows[0].id }
+    );
+  }
+  const allHashes = asRows(
+    await q("SELECT id, platform, perceptual_dhash_64 FROM social_used_image_vault")
+  );
+  for (const row of allHashes) {
+    const dist = hammingDistance64(perceptualDhash64, row.perceptual_dhash_64);
+    if (dist <= DHASH_SIMILARITY_THRESHOLD) {
+      throw new DuplicateImageError(
+        `DUPLICATE_OR_SIMILAR_IMAGE_BLOCKED: Perceptual dHash too close to vault ${row.id} (platform=${row.platform}, Hamming distance = ${dist} <= ${DHASH_SIMILARITY_THRESHOLD}).`,
+        "DUPLICATE_OR_SIMILAR_IMAGE_BLOCKED",
+        { hammingDistance: dist, matchedVaultId: row.id }
+      );
+    }
+  }
+  if (!params.skipSceneCooldown && params.platform !== "backfill") {
+    const sceneRows = asRows(
+      await q(
+        `SELECT id, burned_at FROM social_used_image_vault
+         WHERE activity_slug = $1 AND setting_slug = $2
+           AND burned_at >= now() - interval '120 days'
+         LIMIT 1`,
+        [params.activitySlug, params.settingSlug]
+      )
+    );
+    if (sceneRows[0]) {
+      throw new DuplicateImageError(
+        `DUPLICATE_OR_SIMILAR_IMAGE_BLOCKED: Scene (${params.activitySlug}, ${params.settingSlug}) already used within 120 days (vault=${sceneRows[0].id}).`,
+        "DUPLICATE_OR_SIMILAR_IMAGE_BLOCKED",
+        { matchedVaultId: sceneRows[0].id }
+      );
+    }
+  }
+  const vaultId = `imgv_${crypto5.randomUUID()}`;
+  const burnedAt = (/* @__PURE__ */ new Date()).toISOString();
+  await q(
+    `INSERT INTO social_used_image_vault
+      (id, raw_sha256, final_sha256, perceptual_dhash_64, ethnic_group, activity_slug, setting_slug, camera_style, platform, remote_post_id, file_path, burned_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+    [
+      vaultId,
+      rawSha256,
+      finalSha256,
+      perceptualDhash64,
+      params.ethnicGroup,
+      params.activitySlug,
+      params.settingSlug,
+      params.cameraStyle,
+      params.platform,
+      params.remotePostId || null,
+      params.filePath || null,
+      burnedAt
+    ]
+  );
+  return {
+    ok: true,
+    vault_image_id: vaultId,
+    rawSha256,
+    finalSha256,
+    perceptualDhash64,
+    platform: params.platform,
+    burnedAt
+  };
+}
+async function updateVaultRemotePostId(vaultImageId, remotePostId) {
+  if (!vaultImageId || !remotePostId) return;
+  await q("UPDATE social_used_image_vault SET remote_post_id = $1 WHERE id = $2", [
+    remotePostId,
+    vaultImageId
+  ]).catch(() => {
+  });
+}
+async function listRecentUsedScenes() {
+  await ensureImageVaultTable();
+  return asRows(
+    await q(
+      `SELECT activity_slug, setting_slug, ethnic_group
+       FROM social_used_image_vault
+       WHERE burned_at >= now() - interval '120 days'
+       ORDER BY burned_at DESC`
+    ).catch(() => [])
+  );
+}
+
+// src/media-engine/viralPlaybooks.ts
+var FORBIDDEN_POST_AEP_REGEX2 = /\b(AEP|Annual Enrollment Period|Open Enrollment rush|December 7 deadline|Dec\.?\s*7 deadline)\b/gi;
+function assertPostAepCompliant(text) {
+  return String(text || "").replace(FORBIDDEN_POST_AEP_REGEX2, "complimentary plan and benefit review").replace(/\s{2,}/g, " ").trim();
+}
+var TEN_ETHNIC_COMMUNITIES = [
+  "Black / African American seniors",
+  "Hispanic / Latino seniors",
+  "East Asian seniors",
+  "Filipino / Southeast Asian seniors",
+  "South Asian seniors",
+  "Native American / Indigenous Southwest seniors",
+  "Middle Eastern / North African seniors",
+  "Native Hawaiian / Pacific Islander seniors",
+  "White / Caucasian seniors",
+  "Multicultural 65+ friend & family group"
+];
+var TWELVE_ACTIVITIES = [
+  { slug: "farmers-market", label: "browsing vibrant heirloom produce and fresh flowers" },
+  { slug: "pickleball-doubles", label: "playing energetic doubles pickleball with joyful high-fives" },
+  { slug: "botanical-walk", label: "strolling along a sunlit desert botanical garden trail" },
+  { slug: "morning-espresso", label: "enjoying morning coffee and fresh fruit together" },
+  { slug: "golf-fairway", label: "teeing off and laughing on a lush green fairway" },
+  { slug: "family-cooking", label: "cooking a colorful healthy meal with adult children and grandkids" },
+  { slug: "ebike-trail", label: "riding comfort cruiser e-bikes along a scenic paved pathway" },
+  { slug: "art-ceramics", label: "painting watercolors and shaping handmade pottery" },
+  { slug: "coastal-stroll", label: "walking hand in hand with warm laughter during a getaway" },
+  { slug: "backyard-dinner", label: "hosting a warm golden-hour patio dinner with close friends" },
+  { slug: "raised-bed-garden", label: "harvesting ripe tomatoes and fragrant basil together" },
+  { slug: "acoustic-courtyard", label: "enjoying live acoustic music and iced tea in warm sunlight" }
+];
+var TEN_SETTINGS = [
+  { slug: "scottsdale-terrace", label: "on a sunlit Scottsdale terracotta patio at golden hour" },
+  { slug: "red-rock-overlook", label: "beside a scenic Arizona red-rock canyon overlook at sunset" },
+  { slug: "palm-community-park", label: "in a lush palm-lined neighborhood park with warm morning light" },
+  { slug: "sunlit-chef-kitchen", label: "in a bright sunlit modern home kitchen with warm wood accents" },
+  { slug: "weekend-plaza-market", label: "at a bustling open-air weekend artisan farmers market" },
+  { slug: "coastal-boardwalk", label: "along a breezy sunlit Pacific coastal boardwalk at golden hour" },
+  { slug: "courtyard-bistro", label: "at an intimate olive-tree courtyard cafe with dappled sunlight" },
+  { slug: "lakeside-dock", label: "near a calm mountain lake wooden promenade in crisp morning sun" },
+  { slug: "community-studio", label: "inside a sunlit neighborhood creative studio with floor-to-ceiling windows" },
+  { slug: "stringlight-garden", label: "in a blooming desert-oasis backyard garden under warm evening sun" }
+];
+var CAMERA_STYLES = [
+  "shot on 35mm Leica editorial lens, f/2.8 natural shallow depth of field, authentic silver hair and natural skin texture, warm golden-hour rim lighting, candid joyful motion, zero text or watermarks",
+  "shot on 50mm Hasselblad lifestyle portrait lens, soft morning sunlight, genuine candid laughter, crisp editorial color grading, natural 65+ wrinkles and warmth, zero text or watermarks",
+  "shot on 28mm documentary editorial lens, warm late-afternoon Arizona sunlight, rich natural textures, vibrant authentic lifestyle framing, zero text or watermarks"
+];
+async function pickUnusedScenario(excludeKeys = /* @__PURE__ */ new Set()) {
+  const recent = await listRecentUsedScenes();
+  const blockedSceneKeys = new Set(excludeKeys);
+  const recentGroups = recent.slice(0, 3).map((r) => r.ethnic_group);
+  for (const r of recent) {
+    blockedSceneKeys.add(`${r.activity_slug}::${r.setting_slug}`);
+  }
+  const preferredGroups = TEN_ETHNIC_COMMUNITIES.filter((g2) => !recentGroups.includes(g2));
+  const poolGroups = preferredGroups.length > 0 ? preferredGroups : [...TEN_ETHNIC_COMMUNITIES];
+  const shuffledGroups = [...poolGroups].sort(() => Math.random() - 0.5);
+  const shuffledActivities = [...TWELVE_ACTIVITIES].sort(() => Math.random() - 0.5);
+  const shuffledSettings = [...TEN_SETTINGS].sort(() => Math.random() - 0.5);
+  for (const ethnicGroup of shuffledGroups) {
+    for (const act2 of shuffledActivities) {
+      for (const set2 of shuffledSettings) {
+        const key = `${act2.slug}::${set2.slug}`;
+        if (blockedSceneKeys.has(key)) continue;
+        const cameraStyle2 = CAMERA_STYLES[Math.floor(Math.random() * CAMERA_STYLES.length)];
+        return {
+          ethnicGroup,
+          activitySlug: act2.slug,
+          settingSlug: set2.slug,
+          cameraStyle: cameraStyle2,
+          scenePrompt: `Vibrant, active ${ethnicGroup} aged 65 to 74 ${act2.label} ${set2.label}, ${cameraStyle2}.`
+        };
+      }
+    }
+  }
+  const g = shuffledGroups[0];
+  const act = shuffledActivities[0];
+  const set = shuffledSettings[0];
+  const cameraStyle = CAMERA_STYLES[0];
+  return {
+    ethnicGroup: g,
+    activitySlug: `${act.slug}-${Date.now().toString(36).slice(-3)}`,
+    settingSlug: set.slug,
+    cameraStyle,
+    scenePrompt: `Vibrant, active ${g} aged 65 to 74 ${act.label} ${set.label}, ${cameraStyle}.`
+  };
+}
+var FORTUNE_500_VIRAL_ARCHETYPES = {
+  lemonade_radical_clarity: {
+    id: "lemonade_radical_clarity",
+    name: "Lemonade-Style Radical Clarity Card",
+    badge: "1 SHELF VS. 104+ CARRIERS",
+    headline: "1 Captive Shelf vs. 104+ Carriers Checked for You.",
+    subheadline: "Complimentary 65+ benefit & doctor-network checkup \u2014 keep your trusted doctors with zero broker fee.",
+    ctaText: `FREE 104+ CARRIER CHECKUP \u2022 CALL ${OFFICIAL_IWG_PHONE}`,
+    igKeyword: "DOCTORS"
+  },
+  hidden_benefit_audit: {
+    id: "hidden_benefit_audit",
+    name: "The Hidden Benefit Audit",
+    badge: "UNCLAIMED 65+ BENEFITS",
+    headline: "3 Everyday Plan Benefits Most 65+ Members Never Activate.",
+    subheadline: "Dental, vision, OTC allowances & prescription savings \u2014 let us verify every benefit you already qualify for.",
+    ctaText: `ACTIVATE YOUR BENEFITS \u2022 ${OFFICIAL_IWG_PHONE}`,
+    igKeyword: "BENEFITS"
+  },
+  geico_statefarm_microstory: {
+    id: "geico_statefarm_microstory",
+    name: "GEICO/State-Farm Relatable Micro-Story",
+    badge: "SMART 65+ CHECKUP",
+    headline: "You Check Every Avocado. Check Your Doctor Directory Too.",
+    subheadline: "A 10-minute complimentary plan review confirms your doctors and prescriptions stay covered without surprises.",
+    ctaText: `COMPLIMENTARY REVIEW \u2022 ${OFFICIAL_IWG_PHONE}`,
+    igKeyword: "REVIEW"
+  },
+  scary_question_plainly: {
+    id: "scary_question_plainly",
+    name: "The Scary Question Answered Plainly",
+    badge: "PLAIN-ENGLISH CLARITY",
+    headline: "Does Checking Your Plan Benefits Cancel Your Doctor? No.",
+    subheadline: "Reviewing your coverage never changes your plan \u2014 keeping your doctors and prescriptions always comes first.",
+    ctaText: `ZERO-PRESSURE REVIEW \u2022 ${OFFICIAL_IWG_PHONE}`,
+    igKeyword: "CLARITY"
+  },
+  one_tap_community_poll: {
+    id: "one_tap_community_poll",
+    name: "1-Tap Community Poll / Micro-Engagement Trigger",
+    badge: "QUICK 65+ POLL",
+    headline: "Quick Check: Are All Your Specialists Still In-Network?",
+    subheadline: "Comment YES, NOT YET, or REVIEW \u2014 our licensed specialists verify your entire care team across 104+ carriers.",
+    ctaText: `VERIFY YOUR SPECIALISTS \u2022 ${OFFICIAL_IWG_PHONE}`,
+    igKeyword: "REVIEW"
+  },
+  vindemiatrix_fastcut_reel: {
+    id: "vindemiatrix_fastcut_reel",
+    name: "24-Second Vindemiatrix Fast-Cut Explainer Reel",
+    badge: "24-SEC BENEFIT BRIEF",
+    headline: "Keep Your Doctors. Unlock Every Benefit You Deserve.",
+    subheadline: "Independent 104+ carrier complimentary plan & prescription checkup \u2014 $0 broker fee.",
+    ctaText: `CALL SARAH 24/7 \u2022 ${OFFICIAL_IWG_PHONE}`,
+    igKeyword: "DOCTORS",
+    voiceoverScript: "Most people never realize their current Medicare or 65-plus health plan has extra benefits sitting unused\u2014or that doctor directories can shift quietly during the year. At I Will Global, we do quick, complimentary plan and benefit reviews across over one hundred and four top-rated carriers, making sure you keep your trusted doctors and prescriptions covered with zero pressure. Call us today at 480-331-9455."
+  }
+};
+function pickDistinctArchetypesForPair() {
+  const feedIds = [
+    "lemonade_radical_clarity",
+    "hidden_benefit_audit",
+    "geico_statefarm_microstory",
+    "scary_question_plainly",
+    "one_tap_community_poll"
+  ];
+  const shuffled = [...feedIds].sort(() => Math.random() - 0.5);
+  return {
+    facebook: FORTUNE_500_VIRAL_ARCHETYPES[shuffled[0]],
+    instagram: FORTUNE_500_VIRAL_ARCHETYPES[shuffled[1]]
+  };
+}
+function buildPlatformNativeCopy(params) {
+  const { archetype, platform, trackingUrl } = params;
+  if (platform === "facebook") {
+    const body = [
+      `${archetype.headline}`,
+      "",
+      `Here is the difference between calling a single captive insurance company (1 shelf) versus having an independent licensed specialist run a complimentary plan and benefit review across 104+ top-rated carriers:`,
+      "",
+      `\u2705 Verify every primary care doctor, specialist, and preferred hospital remains in-network with zero surprises.`,
+      `\u2705 Check that every extra benefit and allowance you qualify for is actually activated and working for you.`,
+      `\u2705 Compare prescription tiers, Medicare Supplement options, or Special Enrollment opportunities side-by-side\u2014with zero pressure and $0 broker fee.`,
+      "",
+      `Looking never changes your current coverage, and keeping your doctors always comes first.`,
+      "",
+      `\u{1F4C5} Book your complimentary 15-minute review: ${trackingUrl}`,
+      `\u{1F4DE} Or call Sarah on our 24/7 Helpline: ${OFFICIAL_IWG_PHONE}`,
+      "",
+      CMS_MEDICARE_DISCLAIMER
+    ].join("\n");
+    return assertPostAepCompliant(body);
+  }
+  const igBody = [
+    `${archetype.headline}`,
+    "",
+    `${archetype.subheadline}`,
+    "",
+    `Save this post so you remember to check 3 things this quarter:`,
+    `1\uFE0F\u20E3 Are all of your doctors & specialists still in-network?`,
+    `2\uFE0F\u20E3 Are your prescriptions on the lowest available copay tier?`,
+    `3\uFE0F\u20E3 Are you actually using every extra benefit built into your plan?`,
+    "",
+    `\u{1F4AC} Comment "${archetype.igKeyword}" or "REVIEW" below and our licensed team will send your complimentary 104+ carrier checklist.`,
+    `\u{1F4DE} 24/7 Helpline: ${OFFICIAL_IWG_PHONE}`,
+    "",
+    `${CMS_MEDICARE_DISCLAIMER}`,
+    "",
+    `#IWillGlobal #MedicareClarity #Active65Plus #KeepYourDoctors #RetirementWellness #ArizonaSeniors #PlanReview`
+  ].join("\n");
+  return assertPostAepCompliant(igBody);
+}
+
 // src/media-engine/publisherPipeline.ts
 var GRAPH = "https://graph.facebook.com/v21.0";
-var CDN_FALLBACK_JPEG = "https://raw.githubusercontent.com/knghru-lgtm/i-will-global-fc8c99c6/main/client/public/iwg-social-1.jpg";
-async function isUrlReachableByMeta(url) {
-  try {
-    const controller = new AbortController();
-    const t = setTimeout(() => controller.abort(), 4e3);
-    const r = await fetch(url, { method: "HEAD", signal: controller.signal });
-    clearTimeout(t);
-    return r.ok;
-  } catch {
-    return false;
+async function generateAndBurnUniqueImageForPlatform(params) {
+  const maxAttempts = params.maxAttempts ?? 4;
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const scenario = await pickUnusedScenario(params.excludeSceneKeys);
+    params.excludeSceneKeys.add(`${scenario.activitySlug}::${scenario.settingSlug}`);
+    const slug = `${params.slugPrefix}-${params.platform}-a${attempt}-${crypto6.randomBytes(3).toString("hex")}`;
+    const img = await renderEditorialImage({
+      slug,
+      headline: assertPostAepCompliant(params.archetype.headline),
+      subheadline: assertPostAepCompliant(params.archetype.subheadline),
+      pillarBadge: assertPostAepCompliant(params.archetype.badge),
+      scenePrompt: scenario.scenePrompt,
+      ctaText: assertPostAepCompliant(params.archetype.ctaText),
+      format: "feed_4_5"
+    });
+    try {
+      const buf = fs10.readFileSync(img.filePath);
+      const receipt = await verifyAndBurn({
+        rawBuffer: buf,
+        finalBuffer: buf,
+        filePath: img.filePath,
+        ethnicGroup: scenario.ethnicGroup,
+        activitySlug: scenario.activitySlug,
+        settingSlug: scenario.settingSlug,
+        cameraStyle: scenario.cameraStyle,
+        platform: params.platform
+      });
+      return {
+        filePath: img.filePath,
+        publicUrl: img.publicUrl,
+        qualityScore: img.qualityScore,
+        scenario,
+        receipt
+      };
+    } catch (err) {
+      lastError = err;
+      console.warn(
+        `[UniquenessGuard] Rejected ${params.platform} attempt ${attempt}/${maxAttempts}: ${err?.message || err}`
+      );
+    }
   }
+  throw lastError || new Error(`DUPLICATE_OR_SIMILAR_IMAGE_BLOCKED: Failed to mint unique ${params.platform} image`);
 }
 async function generateAndPublishViralPost(options = {}) {
   const format = options.format || "editorial_image";
   const brief = await generateViralStrategyBrief({ pillar: options.pillar, format, lane: options.lane });
-  const slug = `${brief.trackingCode}-${Date.now().toString(36)}`;
-  let localMediaPath = "";
-  let publicMediaUrl = "";
-  let qualityScore = 9;
-  let isVideo = format === "reel_video";
+  const isVideo = format === "reel_video";
+  const archetypes = pickDistinctArchetypesForPair();
+  const excludeSceneKeys = /* @__PURE__ */ new Set();
+  const fbAsset = await generateAndBurnUniqueImageForPlatform({
+    platform: "facebook",
+    slugPrefix: brief.trackingCode,
+    archetype: archetypes.facebook,
+    excludeSceneKeys
+  });
+  const igAsset = await generateAndBurnUniqueImageForPlatform({
+    platform: "instagram",
+    slugPrefix: brief.trackingCode,
+    archetype: archetypes.instagram,
+    excludeSceneKeys
+  });
+  let reelVideoUrl = "";
+  let reelLocalPath = "";
   if (isVideo) {
     const reel = await renderShortFormReel({
-      slug,
-      headline: brief.headline,
-      subheadline: brief.subheadline,
-      pillarBadge: brief.pillarBadge,
-      scenePrompt: brief.scenePrompt,
-      voiceoverScript: brief.voiceoverScript,
-      ctaText: brief.ctaText
+      slug: `${brief.trackingCode}-reel-${Date.now().toString(36)}`,
+      headline: assertPostAepCompliant(archetypes.instagram.headline),
+      subheadline: assertPostAepCompliant(archetypes.instagram.subheadline),
+      pillarBadge: assertPostAepCompliant(archetypes.instagram.badge),
+      scenePrompt: igAsset.scenario.scenePrompt,
+      voiceoverScript: assertPostAepCompliant(brief.voiceoverScript),
+      ctaText: assertPostAepCompliant(archetypes.instagram.ctaText)
     });
-    localMediaPath = reel.mp4Path;
-    publicMediaUrl = reel.publicVideoUrl;
-    qualityScore = reel.qualityScore;
-  } else {
-    const img = await renderEditorialImage({
-      slug,
-      headline: brief.headline,
-      subheadline: brief.subheadline,
-      pillarBadge: brief.pillarBadge,
-      scenePrompt: brief.scenePrompt,
-      ctaText: brief.ctaText,
-      format: "feed_4_5"
-    });
-    localMediaPath = img.filePath;
-    publicMediaUrl = img.publicUrl;
-    qualityScore = img.qualityScore;
+    reelVideoUrl = reel.publicVideoUrl;
+    reelLocalPath = reel.mp4Path;
   }
-  const metaFetchUrl = await isUrlReachableByMeta(publicMediaUrl) ? publicMediaUrl : isVideo ? "https://raw.githubusercontent.com/knghru-lgtm/i-will-global-fc8c99c6/main/client/public/videos/welcome-video.mp4" : CDN_FALLBACK_JPEG;
-  const fbResult = { ok: false };
+  const fbCaption = buildPlatformNativeCopy({
+    archetype: archetypes.facebook,
+    platform: "facebook",
+    trackingUrl: brief.trackingUrl
+  });
+  const igCaption = buildPlatformNativeCopy({
+    archetype: archetypes.instagram,
+    platform: "instagram",
+    trackingUrl: brief.trackingUrl
+  });
+  const fbResult = {
+    ok: false,
+    archetype: archetypes.facebook.id,
+    vault_image_id: fbAsset.receipt.vault_image_id,
+    perceptualDhash64: fbAsset.receipt.perceptualDhash64,
+    rawSha256: fbAsset.receipt.rawSha256,
+    finalSha256: fbAsset.receipt.finalSha256,
+    publicMediaUrl: fbAsset.publicUrl,
+    scenario: {
+      ethnicGroup: fbAsset.scenario.ethnicGroup,
+      activitySlug: fbAsset.scenario.activitySlug,
+      settingSlug: fbAsset.scenario.settingSlug
+    }
+  };
+  if (!fbAsset.receipt?.vault_image_id) {
+    throw new Error("PRE_PUBLISH_UNIQUENESS_GATE_BLOCKED: Missing Facebook vault_image_id");
+  }
   const fbToken = getFacebookPageAccessToken();
-  if (fbToken) {
+  if (options.dryRun) {
+    fbResult.ok = true;
+    fbResult.permalink = `dry-run://facebook/${fbAsset.receipt.vault_image_id}`;
+  } else if (fbToken) {
     try {
       const { pageId } = await resolveFacebookPageId(fbToken);
       let postId = "";
-      if (isVideo) {
+      if (isVideo && reelVideoUrl) {
         const res = await fetch(`${GRAPH}/${encodeURIComponent(pageId)}/videos`, {
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: new URLSearchParams({
-            file_url: metaFetchUrl,
-            title: brief.headline,
-            description: brief.caption,
+            file_url: reelVideoUrl,
+            title: assertPostAepCompliant(archetypes.facebook.headline),
+            description: fbCaption,
             access_token: fbToken
           }).toString()
         });
@@ -20327,13 +21130,12 @@ async function generateAndPublishViralPost(options = {}) {
         if (res.ok && data?.id) postId = String(data.id);
       }
       if (!postId) {
-        const photoUrl = isVideo ? CDN_FALLBACK_JPEG : metaFetchUrl;
         const res = await fetch(`${GRAPH}/${encodeURIComponent(pageId)}/photos`, {
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: new URLSearchParams({
-            url: photoUrl,
-            caption: brief.caption,
+            url: fbAsset.publicUrl,
+            caption: fbCaption,
             published: "true",
             access_token: fbToken
           }).toString()
@@ -20350,23 +21152,24 @@ async function generateAndPublishViralPost(options = {}) {
         fbResult.postId = postId;
         const cleanPostId = postId.includes("_") ? postId.split("_")[1] : postId;
         fbResult.permalink = `https://www.facebook.com/${pageId}/posts/${cleanPostId}`;
-        const fbRecordId = `scp-${crypto4.randomBytes(5).toString("hex")}`;
+        await updateVaultRemotePostId(fbAsset.receipt.vault_image_id, postId);
+        const fbRecordId = `scp-${crypto6.randomBytes(5).toString("hex")}`;
         await insert("social_campaigns_posts", {
           id: fbRecordId,
           platform: "facebook",
           format,
           pillar: brief.pillar,
-          hook_archetype: brief.hookArchetype,
-          hook_text: brief.headline,
-          caption: brief.caption,
+          hook_archetype: archetypes.facebook.id,
+          hook_text: archetypes.facebook.headline,
+          caption: fbCaption,
           cta_type: "call_and_book",
           tracking_code: `${brief.trackingCode}-fb`,
-          media_urls: JSON.stringify([metaFetchUrl]),
+          media_urls: JSON.stringify([fbAsset.publicUrl]),
           remote_post_id: postId,
           permalink: fbResult.permalink,
           published_at: (/* @__PURE__ */ new Date()).toISOString(),
           predicted_virality_score: brief.criticScore,
-          quality_gate_score: qualityScore,
+          quality_gate_score: fbAsset.qualityScore,
           status: "published"
         }).catch(() => {
         });
@@ -20382,19 +21185,38 @@ async function generateAndPublishViralPost(options = {}) {
   } else {
     fbResult.error = "FACEBOOK_PAGE_ACCESS_TOKEN missing";
   }
-  const igResult = { ok: false };
+  const igResult = {
+    ok: false,
+    archetype: archetypes.instagram.id,
+    vault_image_id: igAsset.receipt.vault_image_id,
+    perceptualDhash64: igAsset.receipt.perceptualDhash64,
+    rawSha256: igAsset.receipt.rawSha256,
+    finalSha256: igAsset.receipt.finalSha256,
+    publicMediaUrl: igAsset.publicUrl,
+    scenario: {
+      ethnicGroup: igAsset.scenario.ethnicGroup,
+      activitySlug: igAsset.scenario.activitySlug,
+      settingSlug: igAsset.scenario.settingSlug
+    }
+  };
+  if (!igAsset.receipt?.vault_image_id) {
+    throw new Error("PRE_PUBLISH_UNIQUENESS_GATE_BLOCKED: Missing Instagram vault_image_id");
+  }
   const igToken = getInstagramAccessToken();
-  if (igToken) {
+  if (options.dryRun) {
+    igResult.ok = true;
+    igResult.permalink = `dry-run://instagram/${igAsset.receipt.vault_image_id}`;
+  } else if (igToken) {
     try {
       const { igAccountId } = await resolveInstagramAccountId(igToken);
-      const containerParams = isVideo ? {
+      const containerParams = isVideo && reelVideoUrl ? {
         media_type: "REELS",
-        video_url: metaFetchUrl,
-        caption: brief.caption.slice(0, 2190),
+        video_url: reelVideoUrl,
+        caption: igCaption.slice(0, 2190),
         access_token: igToken
       } : {
-        image_url: metaFetchUrl,
-        caption: brief.caption.slice(0, 2190),
+        image_url: igAsset.publicUrl,
+        caption: igCaption.slice(0, 2190),
         access_token: igToken
       };
       let cRes = await fetch(`${GRAPH}/${encodeURIComponent(igAccountId)}/media`, {
@@ -20408,8 +21230,8 @@ async function generateAndPublishViralPost(options = {}) {
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: new URLSearchParams({
-            image_url: CDN_FALLBACK_JPEG,
-            caption: brief.caption.slice(0, 2190),
+            image_url: igAsset.publicUrl,
+            caption: igCaption.slice(0, 2190),
             access_token: igToken
           }).toString()
         });
@@ -20436,6 +21258,7 @@ async function generateAndPublishViralPost(options = {}) {
         if (pRes.ok && pData?.id) {
           igResult.ok = true;
           igResult.mediaId = String(pData.id);
+          await updateVaultRemotePostId(igAsset.receipt.vault_image_id, igResult.mediaId);
           let permalink = INSTAGRAM_URL;
           try {
             const pmRes = await fetch(
@@ -20447,21 +21270,21 @@ async function generateAndPublishViralPost(options = {}) {
           }
           igResult.permalink = permalink;
           await insert("social_campaigns_posts", {
-            id: `scp-${crypto4.randomBytes(5).toString("hex")}`,
+            id: `scp-${crypto6.randomBytes(5).toString("hex")}`,
             platform: "instagram",
             format,
             pillar: brief.pillar,
-            hook_archetype: brief.hookArchetype,
-            hook_text: brief.headline,
-            caption: brief.caption,
-            cta_type: "call_and_book",
+            hook_archetype: archetypes.instagram.id,
+            hook_text: archetypes.instagram.headline,
+            caption: igCaption,
+            cta_type: "comment_keyword",
             tracking_code: `${brief.trackingCode}-ig`,
-            media_urls: JSON.stringify([metaFetchUrl]),
+            media_urls: JSON.stringify([igAsset.publicUrl]),
             remote_post_id: igResult.mediaId,
             permalink,
             published_at: (/* @__PURE__ */ new Date()).toISOString(),
             predicted_virality_score: brief.criticScore,
-            quality_gate_score: qualityScore,
+            quality_gate_score: igAsset.qualityScore,
             status: "published"
           }).catch(() => {
           });
@@ -20486,14 +21309,14 @@ async function generateAndPublishViralPost(options = {}) {
     evolutionLane: brief.evolutionLane,
     geneId: brief.geneId,
     generationNum: brief.generationNum,
-    commentKeyword: brief.commentKeyword,
-    headline: brief.headline,
+    commentKeyword: archetypes.instagram.igKeyword,
+    headline: archetypes.facebook.headline,
     criticScore: brief.criticScore,
     criticNotes: brief.criticNotes,
     juryRounds: brief.juryRounds,
-    qualityScore,
-    localMediaPath,
-    publicMediaUrl: metaFetchUrl,
+    qualityScore: Math.min(fbAsset.qualityScore, igAsset.qualityScore),
+    localMediaPath: reelLocalPath || fbAsset.filePath,
+    publicMediaUrl: fbAsset.publicUrl,
     facebook: fbResult,
     instagram: igResult
   };
@@ -20501,7 +21324,7 @@ async function generateAndPublishViralPost(options = {}) {
 
 // src/media-engine/leadHarvester.ts
 init_db();
-import crypto5 from "node:crypto";
+import crypto7 from "node:crypto";
 var GRAPH2 = "https://graph.facebook.com/v21.0";
 var TRIGGER_RE = /\b(medicare|quote|review|help|plan|info|iul|annuity|life|health|cost|price|call)\b|\?/i;
 var processedCommentIds = /* @__PURE__ */ new Set();
@@ -20565,7 +21388,7 @@ async function harvestMetaCommentsOnce() {
         }).catch(() => null);
         if (rRes?.ok) repliedComments += 1;
         if (isHotTrigger) {
-          const leadId = `lead-soc-${crypto5.randomBytes(4).toString("hex")}`;
+          const leadId = `lead-soc-${crypto7.randomBytes(4).toString("hex")}`;
           const parts = author.split(/\s+/);
           await insert("leads", {
             id: leadId,
@@ -20581,7 +21404,7 @@ async function harvestMetaCommentsOnce() {
           }).catch(() => {
           });
           await insert("social_attributed_leads", {
-            id: `sal-${crypto5.randomBytes(4).toString("hex")}`,
+            id: `sal-${crypto7.randomBytes(4).toString("hex")}`,
             post_id: post.id,
             tracking_code: post.tracking_code,
             lead_id: leadId,
@@ -20603,7 +21426,7 @@ async function harvestMetaCommentsOnce() {
 
 // src/media-engine/learner.ts
 init_db();
-import crypto6 from "node:crypto";
+import crypto8 from "node:crypto";
 var GRAPH3 = "https://graph.facebook.com/v21.0";
 var TARGET_REEL_DURATION_SEC = 26;
 function computeLeadWeightedScore(m) {
@@ -20681,7 +21504,7 @@ async function pollMetaInsightsSnapshots() {
       if (avgWatchPct > 0) {
         if (hookHoldPct > 60 && avgWatchPct < 50) {
           await insert("social_winning_playbook", {
-            id: `pb-ret-${crypto6.randomBytes(4).toString("hex")}`,
+            id: `pb-ret-${crypto8.randomBytes(4).toString("hex")}`,
             dimension: "pacing",
             rule_text: "AUTO-CORRECTION: Hook held >60% but mid-watch dropped <50% \u2014 tighten next-gen script word count by 15% and speed scene cuts to 2.5s.",
             win_rate_lift: 1.28,
@@ -20699,7 +21522,7 @@ async function pollMetaInsightsSnapshots() {
           retentionCorrections += 1;
         } else if (avgWatchPct > 80 && attributedLeads === 0 && comments < 2) {
           await insert("social_winning_playbook", {
-            id: `pb-cta-${crypto6.randomBytes(4).toString("hex")}`,
+            id: `pb-cta-${crypto8.randomBytes(4).toString("hex")}`,
             dimension: "cta",
             rule_text: 'AUTO-CORRECTION: Watch completion >80% with low conversions \u2014 mutate closing 4s CTA overlay to bold gold banner + easier 1-word trigger (Comment "CHECKLIST").',
             win_rate_lift: 1.32,
@@ -20729,7 +21552,7 @@ async function pollMetaInsightsSnapshots() {
       const ageHours = p.published_at ? Math.max(1, Math.round((Date.now() - new Date(p.published_at).getTime()) / 36e5)) : 1;
       const windowLabel = ageHours <= 2 ? "1h" : ageHours <= 8 ? "6h" : ageHours <= 30 ? "24h" : ageHours <= 80 ? "72h" : "7d";
       await insert("social_engagement_snapshots", {
-        id: `snap-${crypto6.randomBytes(4).toString("hex")}`,
+        id: `snap-${crypto8.randomBytes(4).toString("hex")}`,
         post_id: p.id,
         window_label: windowLabel,
         checked_at: (/* @__PURE__ */ new Date()).toISOString(),
@@ -20839,7 +21662,7 @@ Return STRICT JSON: {"summary": "1 sentence", "promoteRules": [{"dimension": "ho
     let promoted = 0;
     for (const r of parsed.promoteRules || []) {
       await insert("social_winning_playbook", {
-        id: `pb-${crypto6.randomBytes(4).toString("hex")}`,
+        id: `pb-${crypto8.randomBytes(4).toString("hex")}`,
         dimension: String(r.dimension || "hook"),
         rule_text: String(r.rule_text || ""),
         win_rate_lift: Number(r.win_rate_lift || 1.25),
@@ -20871,18 +21694,18 @@ Return STRICT JSON: {"summary": "1 sentence", "promoteRules": [{"dimension": "ho
 
 // src/media-engine/dailySeniorPhotoFeeder.ts
 init_db();
-import fs8 from "node:fs";
-import path14 from "node:path";
-import crypto7 from "node:crypto";
-import { execFile as execFile3 } from "node:child_process";
-import { promisify as promisify3 } from "node:util";
-import { fileURLToPath as fileURLToPath9 } from "node:url";
+import fs11 from "node:fs";
+import path16 from "node:path";
+import crypto9 from "node:crypto";
+import { execFile as execFile4 } from "node:child_process";
+import { promisify as promisify4 } from "node:util";
+import { fileURLToPath as fileURLToPath10 } from "node:url";
 import { createRequire as createRequire2 } from "node:module";
-var execFileAsync3 = promisify3(execFile3);
-var __dirname7 = path14.dirname(fileURLToPath9(import.meta.url));
-var REPO_ROOT7 = path14.basename(__dirname7) === "api" ? path14.resolve(__dirname7, "..") : path14.resolve(__dirname7, "..", "..");
-var DAILY_SENIORS_DIR = path14.join(REPO_ROOT7, "public", "media", "daily-seniors");
-var SOCIAL_QUEUE_DIR = path14.join(REPO_ROOT7, "server", "data", "social_queue");
+var execFileAsync4 = promisify4(execFile4);
+var __dirname8 = path16.dirname(fileURLToPath10(import.meta.url));
+var REPO_ROOT7 = path16.basename(__dirname8) === "api" ? path16.resolve(__dirname8, "..") : path16.resolve(__dirname8, "..", "..");
+var DAILY_SENIORS_DIR = path16.join(REPO_ROOT7, "public", "media", "daily-seniors");
+var SOCIAL_QUEUE_DIR = path16.join(REPO_ROOT7, "server", "data", "social_queue");
 var PUBLIC_BASE_URL = "https://voice.iwillglobal.com/media/daily-seniors";
 var CAMERA_STYLE = "candid 35mm editorial lifestyle photography, natural golden-hour sunlight, authentic 65+ silver hair and natural skin texture, joyful expressions, f/2.8 shallow depth of field, zero AI text or watermarks";
 var ETHNIC_COMMUNITIES = [
@@ -21106,16 +21929,16 @@ function resolveChrome() {
     "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
     "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
   ];
-  return candidates.find((p) => fs8.existsSync(p));
+  return candidates.find((p) => fs11.existsSync(p));
 }
 function escapeHtml2(s) {
   return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 async function saveExactMasterJpeg(base64, mimeType, width, height, outPath) {
   const tmpRaw = `${outPath}.raw.${mimeType.includes("png") ? "png" : "jpg"}`;
-  fs8.writeFileSync(tmpRaw, Buffer.from(base64, "base64"));
+  fs11.writeFileSync(tmpRaw, Buffer.from(base64, "base64"));
   try {
-    await execFileAsync3(
+    await execFileAsync4(
       "ffmpeg",
       [
         "-y",
@@ -21129,8 +21952,8 @@ async function saveExactMasterJpeg(base64, mimeType, width, height, outPath) {
       ],
       { timeout: 3e4 }
     );
-    if (fs8.existsSync(outPath) && fs8.statSync(outPath).size > 2e4) {
-      fs8.unlinkSync(tmpRaw);
+    if (fs11.existsSync(outPath) && fs11.statSync(outPath).size > 2e4) {
+      fs11.unlinkSync(tmpRaw);
       return;
     }
   } catch {
@@ -21138,7 +21961,7 @@ async function saveExactMasterJpeg(base64, mimeType, width, height, outPath) {
   const chromePath = resolveChrome();
   if (chromePath) {
     try {
-      const req = createRequire2(path14.join(REPO_ROOT7, "cloud-voip-daemon", "package.json"));
+      const req = createRequire2(path16.join(REPO_ROOT7, "cloud-voip-daemon", "package.json"));
       const puppeteer = req("puppeteer-core");
       const browser = await puppeteer.launch({
         executablePath: chromePath,
@@ -21157,17 +21980,17 @@ async function saveExactMasterJpeg(base64, mimeType, width, height, outPath) {
         await browser.close().catch(() => {
         });
       }
-      if (fs8.existsSync(outPath) && fs8.statSync(outPath).size > 2e4) {
-        fs8.unlinkSync(tmpRaw);
+      if (fs11.existsSync(outPath) && fs11.statSync(outPath).size > 2e4) {
+        fs11.unlinkSync(tmpRaw);
         return;
       }
     } catch {
     }
   }
-  fs8.renameSync(tmpRaw, outPath);
+  fs11.renameSync(tmpRaw, outPath);
 }
 async function compositeBrandedSocialJpeg(opts) {
-  const masterB64 = fs8.readFileSync(opts.masterPath).toString("base64");
+  const masterB64 = fs11.readFileSync(opts.masterPath).toString("base64");
   const html = `<!DOCTYPE html>
 <html>
 <head>
@@ -21268,7 +22091,7 @@ async function compositeBrandedSocialJpeg(opts) {
   const chromePath = resolveChrome();
   if (chromePath) {
     try {
-      const req = createRequire2(path14.join(REPO_ROOT7, "cloud-voip-daemon", "package.json"));
+      const req = createRequire2(path16.join(REPO_ROOT7, "cloud-voip-daemon", "package.json"));
       const puppeteer = req("puppeteer-core");
       const browser = await puppeteer.launch({
         executablePath: chromePath,
@@ -21288,7 +22111,7 @@ async function compositeBrandedSocialJpeg(opts) {
     } catch {
     }
   }
-  fs8.copyFileSync(opts.masterPath, opts.outPath);
+  fs11.copyFileSync(opts.masterPath, opts.outPath);
 }
 function buildCompliantCaption(slot, trackingUrl) {
   const base = `${slot.headline}
@@ -21341,9 +22164,9 @@ async function pickNonRepeatingPairs(count) {
 }
 async function runDailySeniorPhotoBatch(options = {}) {
   const dateMst = options.dateMst || getTodayDateMst();
-  const dayDir = path14.join(DAILY_SENIORS_DIR, dateMst);
-  fs8.mkdirSync(dayDir, { recursive: true });
-  fs8.mkdirSync(SOCIAL_QUEUE_DIR, { recursive: true });
+  const dayDir = path16.join(DAILY_SENIORS_DIR, dateMst);
+  fs11.mkdirSync(dayDir, { recursive: true });
+  fs11.mkdirSync(SOCIAL_QUEUE_DIR, { recursive: true });
   if (!options.forceRegenerate) {
     try {
       const existing = await q(
@@ -21356,7 +22179,7 @@ async function runDailySeniorPhotoBatch(options = {}) {
           dateMst,
           generatedCount: 0,
           assets: existing.rows,
-          queueFile: path14.join(SOCIAL_QUEUE_DIR, `queue-${dateMst}.json`)
+          queueFile: path16.join(SOCIAL_QUEUE_DIR, `queue-${dateMst}.json`)
         };
       }
     } catch {
@@ -21367,13 +22190,13 @@ async function runDailySeniorPhotoBatch(options = {}) {
   for (let i = 0; i < DAILY_SLOTS.length; i++) {
     const slot = DAILY_SLOTS[i];
     const { ethnicGroup, activityScene } = pairs[i];
-    const uid2 = crypto7.randomBytes(3).toString("hex");
+    const uid2 = crypto9.randomBytes(3).toString("hex");
     const ratioSlug = slot.aspectRatio === "9:16" ? "9x16" : "4x5";
     const baseName = `senior-${dateMst}-${i + 1}-${ratioSlug}-${uid2}`;
     const masterFile = `master-${baseName}.jpg`;
     const brandedFile = `branded-${baseName}.jpg`;
-    const masterPath = path14.join(dayDir, masterFile);
-    const brandedPath = path14.join(dayDir, brandedFile);
+    const masterPath = path16.join(dayDir, masterFile);
+    const brandedPath = path16.join(dayDir, brandedFile);
     const masterUrl = `${PUBLIC_BASE_URL}/${dateMst}/${masterFile}`;
     const brandedUrl = `${PUBLIC_BASE_URL}/${dateMst}/${brandedFile}`;
     let best = null;
@@ -21436,9 +22259,9 @@ async function runDailySeniorPhotoBatch(options = {}) {
       ethnic_group: ethnicGroup,
       activity_scene: activityScene,
       aspect_ratio: slot.aspectRatio,
-      local_path: path14.relative(REPO_ROOT7, masterPath).replace(/\\/g, "/"),
+      local_path: path16.relative(REPO_ROOT7, masterPath).replace(/\\/g, "/"),
       public_url: masterUrl,
-      branded_local_path: path14.relative(REPO_ROOT7, brandedPath).replace(/\\/g, "/"),
+      branded_local_path: path16.relative(REPO_ROOT7, brandedPath).replace(/\\/g, "/"),
       branded_public_url: brandedUrl,
       vision_score: best.score,
       queued_post_id: queuedPostId,
@@ -21454,9 +22277,9 @@ async function runDailySeniorPhotoBatch(options = {}) {
       ethnic_group: ethnicGroup,
       activity_scene: activityScene,
       aspect_ratio: slot.aspectRatio,
-      local_path: path14.relative(REPO_ROOT7, masterPath).replace(/\\/g, "/"),
+      local_path: path16.relative(REPO_ROOT7, masterPath).replace(/\\/g, "/"),
       public_url: masterUrl,
-      branded_local_path: path14.relative(REPO_ROOT7, brandedPath).replace(/\\/g, "/"),
+      branded_local_path: path16.relative(REPO_ROOT7, brandedPath).replace(/\\/g, "/"),
       branded_public_url: brandedUrl,
       vision_score: best.score,
       vision_feedback: best.feedback,
@@ -21466,11 +22289,11 @@ async function runDailySeniorPhotoBatch(options = {}) {
       caption
     });
   }
-  const queueFile = path14.join(SOCIAL_QUEUE_DIR, `queue-${dateMst}.json`);
+  const queueFile = path16.join(SOCIAL_QUEUE_DIR, `queue-${dateMst}.json`);
   try {
     let queueData = { date: dateMst, generated_at: (/* @__PURE__ */ new Date()).toISOString(), posts: [] };
-    if (fs8.existsSync(queueFile)) {
-      queueData = JSON.parse(fs8.readFileSync(queueFile, "utf8"));
+    if (fs11.existsSync(queueFile)) {
+      queueData = JSON.parse(fs11.readFileSync(queueFile, "utf8"));
     }
     if (!Array.isArray(queueData.posts)) queueData.posts = [];
     for (let i = 0; i < results.length; i++) {
@@ -21502,7 +22325,7 @@ async function runDailySeniorPhotoBatch(options = {}) {
         });
       }
     }
-    fs8.writeFileSync(queueFile, JSON.stringify(queueData, null, 2), "utf8");
+    fs11.writeFileSync(queueFile, JSON.stringify(queueData, null, 2), "utf8");
   } catch {
   }
   return {
@@ -21703,7 +22526,7 @@ publicTrackingRouter.post("/:trackingCode/lead", async (req, res) => {
     const phone = String(req.body?.phone || "").trim();
     const interest = String(req.body?.interest || "Medicare / Insurance Review").trim();
     const postId = req.body?.postId ? String(req.body.postId) : null;
-    const leadId = `lead-go-${crypto8.randomBytes(4).toString("hex")}`;
+    const leadId = `lead-go-${crypto10.randomBytes(4).toString("hex")}`;
     const parts = name.split(/\s+/);
     await insert("leads", {
       id: leadId,
@@ -21718,7 +22541,7 @@ publicTrackingRouter.post("/:trackingCode/lead", async (req, res) => {
       updated_at: (/* @__PURE__ */ new Date()).toISOString()
     });
     await insert("social_attributed_leads", {
-      id: `sal-${crypto8.randomBytes(4).toString("hex")}`,
+      id: `sal-${crypto10.randomBytes(4).toString("hex")}`,
       post_id: postId,
       tracking_code: code,
       lead_id: leadId,
@@ -21741,20 +22564,20 @@ import { Router as Router11 } from "express";
 
 // src/token-vault/cryptoVault.ts
 init_db();
-import crypto9 from "node:crypto";
-import fs9 from "node:fs";
-import path15 from "node:path";
-import { fileURLToPath as fileURLToPath10 } from "node:url";
-var __dirname8 = path15.dirname(fileURLToPath10(import.meta.url));
-var VAULT_REPO_ROOT = path15.basename(__dirname8) === "api" ? path15.resolve(__dirname8, "..") : path15.resolve(__dirname8, "..", "..");
+import crypto11 from "node:crypto";
+import fs12 from "node:fs";
+import path17 from "node:path";
+import { fileURLToPath as fileURLToPath11 } from "node:url";
+var __dirname9 = path17.dirname(fileURLToPath11(import.meta.url));
+var VAULT_REPO_ROOT = path17.basename(__dirname9) === "api" ? path17.resolve(__dirname9, "..") : path17.resolve(__dirname9, "..", "..");
 var PUBLIC_VAULT_BASE_URL = "https://voice.iwillglobal.com";
 function ensureVaultMasterKeyHex() {
   const existing = String(process.env.VAULT_MASTER_KEY_HEX || "").trim();
   if (/^[0-9a-fA-F]{64}$/.test(existing)) return existing;
-  const envPath = path15.join(VAULT_REPO_ROOT, ".env");
+  const envPath = path17.join(VAULT_REPO_ROOT, ".env");
   try {
-    if (fs9.existsSync(envPath)) {
-      const raw = fs9.readFileSync(envPath, "utf8");
+    if (fs12.existsSync(envPath)) {
+      const raw = fs12.readFileSync(envPath, "utf8");
       const m = raw.match(/^VAULT_MASTER_KEY_HEX=["']?([0-9a-fA-F]{64})["']?$/m);
       if (m) {
         process.env.VAULT_MASTER_KEY_HEX = m[1];
@@ -21763,14 +22586,14 @@ function ensureVaultMasterKeyHex() {
     }
   } catch {
   }
-  const generated = crypto9.randomBytes(32).toString("hex");
+  const generated = crypto11.randomBytes(32).toString("hex");
   process.env.VAULT_MASTER_KEY_HEX = generated;
   try {
-    fs9.appendFileSync(envPath, `
+    fs12.appendFileSync(envPath, `
 VAULT_MASTER_KEY_HEX="${generated}"
 `, "utf8");
     try {
-      fs9.chmodSync(envPath, 384);
+      fs12.chmodSync(envPath, 384);
     } catch {
     }
   } catch {
@@ -21778,12 +22601,12 @@ VAULT_MASTER_KEY_HEX="${generated}"
   return generated;
 }
 function sha256Hex(input) {
-  return crypto9.createHash("sha256").update(input, "utf8").digest("hex");
+  return crypto11.createHash("sha256").update(input, "utf8").digest("hex");
 }
 function encryptJsonPayload(payload) {
   const key = Buffer.from(ensureVaultMasterKeyHex(), "hex");
-  const iv = crypto9.randomBytes(12);
-  const cipher = crypto9.createCipheriv("aes-256-gcm", key, iv);
+  const iv = crypto11.randomBytes(12);
+  const cipher = crypto11.createCipheriv("aes-256-gcm", key, iv);
   const enc = Buffer.concat([cipher.update(JSON.stringify(payload), "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
   return {
@@ -21794,7 +22617,7 @@ function encryptJsonPayload(payload) {
 }
 function decryptJsonPayload(encrypted_payload, iv_hex, auth_tag_hex) {
   const key = Buffer.from(ensureVaultMasterKeyHex(), "hex");
-  const decipher = crypto9.createDecipheriv("aes-256-gcm", key, Buffer.from(iv_hex, "hex"));
+  const decipher = crypto11.createDecipheriv("aes-256-gcm", key, Buffer.from(iv_hex, "hex"));
   decipher.setAuthTag(Buffer.from(auth_tag_hex, "hex"));
   const dec = Buffer.concat([
     decipher.update(Buffer.from(encrypted_payload, "base64")),
@@ -21804,7 +22627,7 @@ function decryptJsonPayload(encrypted_payload, iv_hex, auth_tag_hex) {
 }
 async function logVaultAudit(entry) {
   await insert("universal_token_audit_log", {
-    id: `va-${crypto9.randomBytes(5).toString("hex")}`,
+    id: `va-${crypto11.randomBytes(5).toString("hex")}`,
     client_id: entry.clientId || null,
     client_name: entry.clientName || "system",
     provider: entry.provider,
@@ -21815,14 +22638,14 @@ async function logVaultAudit(entry) {
   }).catch(() => {
   });
 }
-function asRows(res) {
+function asRows2(res) {
   if (Array.isArray(res)) return res;
   if (Array.isArray(res?.rows)) return res.rows;
   return [];
 }
 async function mintUniversalClientToken(params) {
   const cleanName = String(params.clientName || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-");
-  const existingRows = asRows(
+  const existingRows = asRows2(
     await q("SELECT * FROM universal_api_clients WHERE client_name = $1 LIMIT 1", [cleanName]).catch(() => [])
   );
   if (existingRows[0] && !params.rotateIfExists) {
@@ -21832,7 +22655,7 @@ async function mintUniversalClientToken(params) {
       alreadyExisted: true
     };
   }
-  const rawToken = `iwg_univ_live_${crypto9.randomBytes(24).toString("hex")}`;
+  const rawToken = `iwg_univ_live_${crypto11.randomBytes(24).toString("hex")}`;
   const tokenPrefix = rawToken.slice(0, 22);
   const tokenHash = sha256Hex(rawToken);
   const providers = params.allowedProviders.length > 0 ? params.allowedProviders : ["*"];
@@ -21845,7 +22668,7 @@ async function mintUniversalClientToken(params) {
     );
   } else {
     await insert("universal_api_clients", {
-      id: `uac-${crypto9.randomBytes(4).toString("hex")}`,
+      id: `uac-${crypto11.randomBytes(4).toString("hex")}`,
       client_name: cleanName,
       token_prefix: tokenPrefix,
       token_hash: tokenHash,
@@ -21855,7 +22678,7 @@ async function mintUniversalClientToken(params) {
       created_at: (/* @__PURE__ */ new Date()).toISOString()
     });
   }
-  const savedRows = asRows(await q("SELECT * FROM universal_api_clients WHERE client_name = $1 LIMIT 1", [cleanName]));
+  const savedRows = asRows2(await q("SELECT * FROM universal_api_clients WHERE client_name = $1 LIMIT 1", [cleanName]));
   await logVaultAudit({
     clientId: savedRows[0]?.id,
     clientName: cleanName,
@@ -21875,7 +22698,7 @@ async function verifyUniversalToken(rawToken, requiredProvider) {
     return { ok: false, error: "Invalid universal token format" };
   }
   const hash = sha256Hex(token);
-  const rows = asRows(
+  const rows = asRows2(
     await q("SELECT * FROM universal_api_clients WHERE token_hash = $1 AND active = TRUE LIMIT 1", [hash]).catch(() => [])
   );
   const client2 = rows[0];
@@ -21931,7 +22754,7 @@ async function storeProviderCredential(params) {
   }
 }
 async function getProviderCredential(provider) {
-  const rows = asRows(
+  const rows = asRows2(
     await q("SELECT * FROM provider_credential_vault WHERE provider = $1 LIMIT 1", [provider]).catch(() => [])
   );
   const row = rows[0];
@@ -21958,7 +22781,7 @@ async function getProviderCredential(provider) {
   }
 }
 async function listProviderCredentialsMetadata() {
-  const rows = asRows(
+  const rows = asRows2(
     await q(
       `SELECT provider, display_name, auth_type, scopes, expires_at, health_status,
               last_verified_at, last_error, ai_diagnosis, reauth_url, updated_at
@@ -21972,7 +22795,7 @@ async function listProviderCredentialsMetadata() {
   }));
 }
 async function listUniversalClients() {
-  const rows = asRows(
+  const rows = asRows2(
     await q(
       `SELECT id, client_name, token_prefix, allowed_providers, role, active, last_used_at, created_at
        FROM universal_api_clients
@@ -21987,16 +22810,16 @@ async function listUniversalClients() {
 function upsertEnvKey(envPath, key, value) {
   if (!value) return;
   try {
-    let raw = fs9.existsSync(envPath) ? fs9.readFileSync(envPath, "utf8") : "";
+    let raw = fs12.existsSync(envPath) ? fs12.readFileSync(envPath, "utf8") : "";
     const escaped = value.replace(/"/g, '\\"');
     const line = `${key}="${escaped}"`;
     const re = new RegExp(`^${key}=.*$`, "m");
     raw = re.test(raw) ? raw.replace(re, line) : `${raw.trimEnd()}
 ${line}
 `;
-    fs9.writeFileSync(envPath, raw, "utf8");
+    fs12.writeFileSync(envPath, raw, "utf8");
     try {
-      fs9.chmodSync(envPath, 384);
+      fs12.chmodSync(envPath, 384);
     } catch {
     }
     process.env[key] = value;
@@ -22004,7 +22827,7 @@ ${line}
   }
 }
 function hotSyncProviderToEnv(provider, payload) {
-  const envPath = path15.join(VAULT_REPO_ROOT, ".env");
+  const envPath = path17.join(VAULT_REPO_ROOT, ".env");
   if (provider === "meta" && payload.access_token) {
     upsertEnvKey(envPath, "FACEBOOK_PAGE_ACCESS_TOKEN", payload.access_token);
     upsertEnvKey(envPath, "INSTAGRAM_ACCESS_TOKEN", payload.access_token);
@@ -22134,7 +22957,7 @@ async function seedVaultFromEnv() {
 }
 
 // src/token-vault/oauthBroker.ts
-import crypto10 from "node:crypto";
+import crypto12 from "node:crypto";
 
 // src/token-vault/autoRefresher.ts
 init_db();
@@ -22309,7 +23132,7 @@ var OAUTH_CALLBACK_DOCS = {
   youtube: `${PUBLIC_VAULT_BASE_URL}/api/vault/oauth/youtube/callback`
 };
 function buildOAuthStartUrl(provider) {
-  const state2 = crypto10.randomBytes(12).toString("hex");
+  const state2 = crypto12.randomBytes(12).toString("hex");
   if (provider === "meta") {
     const appId = String(process.env.META_APP_ID || "1691454712578082").trim();
     const scopes = [
@@ -22670,340 +23493,17 @@ tokenVaultAdminRouter.post("/refresh-now", async (_req, res) => {
 init_db();
 import { Router as Router12 } from "express";
 
-// src/universal-vault/envelopeCrypto.ts
-init_db();
-import crypto11 from "node:crypto";
-import fs10 from "node:fs";
-import path16 from "node:path";
-import { fileURLToPath as fileURLToPath11 } from "node:url";
-var __dirname9 = path16.dirname(fileURLToPath11(import.meta.url));
-var UNIVERSAL_VAULT_ROOT = path16.basename(__dirname9) === "api" ? path16.resolve(__dirname9, "..") : path16.resolve(__dirname9, "..", "..");
-var PUBLIC_CLOUD_BASE_URL = "https://voice.iwillglobal.com";
-var PLAN_QUOTAS = {
-  starter: { monthlyQuota: 25e3, ratePerMin: 60, priceUsd: 29 },
-  growth: { monthlyQuota: 25e4, ratePerMin: 300, priceUsd: 99 },
-  enterprise: { monthlyQuota: 2e6, ratePerMin: 2e3, priceUsd: 399 },
-  internal_root: { monthlyQuota: 999999999, ratePerMin: 1e4, priceUsd: 0 }
-};
-function asRows2(res) {
-  if (Array.isArray(res)) return res;
-  if (Array.isArray(res?.rows)) return res.rows;
-  return [];
-}
-function ensureMasterKekHex() {
-  const existing = String(process.env.VAULT_MASTER_KEK_HEX || "").trim();
-  if (/^[0-9a-fA-F]{64}$/.test(existing)) return existing;
-  const envPath = path16.join(UNIVERSAL_VAULT_ROOT, ".env");
-  try {
-    if (fs10.existsSync(envPath)) {
-      const raw = fs10.readFileSync(envPath, "utf8");
-      const m = raw.match(/^VAULT_MASTER_KEK_HEX=["']?([0-9a-fA-F]{64})["']?$/m);
-      if (m) {
-        process.env.VAULT_MASTER_KEK_HEX = m[1];
-        return m[1];
-      }
-    }
-  } catch {
-  }
-  const generated = crypto11.randomBytes(32).toString("hex");
-  process.env.VAULT_MASTER_KEK_HEX = generated;
-  try {
-    fs10.appendFileSync(envPath, `
-VAULT_MASTER_KEK_HEX="${generated}"
-`, "utf8");
-    try {
-      fs10.chmodSync(envPath, 384);
-    } catch {
-    }
-  } catch {
-  }
-  return generated;
-}
-function sha256(val) {
-  return crypto11.createHash("sha256").update(val, "utf8").digest("hex");
-}
-function aesGcmEncrypt(plaintext, key32) {
-  const iv = crypto11.randomBytes(12);
-  const cipher = crypto11.createCipheriv("aes-256-gcm", key32, iv);
-  const enc = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-  return {
-    ciphertextB64: enc.toString("base64"),
-    ivHex: iv.toString("hex"),
-    tagHex: cipher.getAuthTag().toString("hex")
-  };
-}
-function aesGcmDecrypt(ciphertextB64, ivHex, tagHex, key32) {
-  const decipher = crypto11.createDecipheriv("aes-256-gcm", key32, Buffer.from(ivHex, "hex"));
-  decipher.setAuthTag(Buffer.from(tagHex, "hex"));
-  return Buffer.concat([decipher.update(Buffer.from(ciphertextB64, "base64")), decipher.final()]);
-}
-function generateWrappedTenantDek() {
-  const kek = Buffer.from(ensureMasterKekHex(), "hex");
-  const plainDek = crypto11.randomBytes(32);
-  const wrapped = aesGcmEncrypt(plainDek, kek);
-  return {
-    plainDek,
-    encrypted_dek: wrapped.ciphertextB64,
-    dek_iv_hex: wrapped.ivHex,
-    dek_tag_hex: wrapped.tagHex
-  };
-}
-function unwrapTenantDek(encrypted_dek, dek_iv_hex, dek_tag_hex) {
-  const kek = Buffer.from(ensureMasterKekHex(), "hex");
-  return aesGcmDecrypt(encrypted_dek, dek_iv_hex, dek_tag_hex, kek);
-}
-function encryptWithTenantDek(payload, plainDek) {
-  const enc = aesGcmEncrypt(Buffer.from(JSON.stringify(payload), "utf8"), plainDek);
-  return {
-    encrypted_secret: enc.ciphertextB64,
-    secret_iv_hex: enc.ivHex,
-    secret_tag_hex: enc.tagHex
-  };
-}
-function decryptWithTenantDek(encrypted_secret, secret_iv_hex, secret_tag_hex, plainDek) {
-  const buf = aesGcmDecrypt(encrypted_secret, secret_iv_hex, secret_tag_hex, plainDek);
-  return JSON.parse(buf.toString("utf8"));
-}
-async function getTenantById(tenantId) {
-  const rows = asRows2(await q("SELECT * FROM vault_tenants WHERE id = $1 LIMIT 1", [tenantId]).catch(() => []));
-  return rows[0] || null;
-}
-async function getTenantBySlug(slug) {
-  const rows = asRows2(await q("SELECT * FROM vault_tenants WHERE slug = $1 LIMIT 1", [slug]).catch(() => []));
-  return rows[0] || null;
-}
-async function upsertTenantConnection(params) {
-  const tenant = await getTenantById(params.tenantId);
-  if (!tenant) throw new Error(`Tenant ${params.tenantId} not found`);
-  const dek = unwrapTenantDek(tenant.encrypted_dek, tenant.dek_iv_hex, tenant.dek_tag_hex);
-  const enc = encryptWithTenantDek(params.secretPayload, dek);
-  const connId = `vconn_${tenant.slug.replace(/[^a-z0-9]/g, "").slice(0, 8)}_${params.provider.replace(/[^a-z0-9]/g, "")}_${crypto11.randomBytes(3).toString("hex")}`;
-  await q(
-    `INSERT INTO vault_provider_connections
-       (id, tenant_id, provider, display_name, auth_type, base_url, encrypted_secret, secret_iv_hex, secret_tag_hex,
-        byo_oauth_client_id, scopes, expires_at, health_status, last_verified_at, last_error, ai_diagnosis, updated_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13,now(),$14,$15,now())
-     ON CONFLICT (tenant_id, provider) DO UPDATE SET
-       display_name = EXCLUDED.display_name,
-       auth_type = EXCLUDED.auth_type,
-       base_url = COALESCE(EXCLUDED.base_url, vault_provider_connections.base_url),
-       encrypted_secret = EXCLUDED.encrypted_secret,
-       secret_iv_hex = EXCLUDED.secret_iv_hex,
-       secret_tag_hex = EXCLUDED.secret_tag_hex,
-       byo_oauth_client_id = COALESCE(EXCLUDED.byo_oauth_client_id, vault_provider_connections.byo_oauth_client_id),
-       scopes = EXCLUDED.scopes,
-       expires_at = EXCLUDED.expires_at,
-       health_status = EXCLUDED.health_status,
-       last_verified_at = now(),
-       last_error = EXCLUDED.last_error,
-       ai_diagnosis = EXCLUDED.ai_diagnosis,
-       updated_at = now()`,
-    [
-      connId,
-      params.tenantId,
-      params.provider,
-      params.displayName,
-      params.authType,
-      params.baseUrl || null,
-      enc.encrypted_secret,
-      enc.secret_iv_hex,
-      enc.secret_tag_hex,
-      params.byoOauthClientId || null,
-      JSON.stringify(params.scopes || []),
-      params.expiresAt || null,
-      params.healthStatus || "healthy",
-      params.lastError || null,
-      params.aiDiagnosis || null
-    ]
-  );
-  const saved = asRows2(
-    await q("SELECT id FROM vault_provider_connections WHERE tenant_id = $1 AND provider = $2 LIMIT 1", [
-      params.tenantId,
-      params.provider
-    ])
-  );
-  if (params.hotSyncIfInternalRoot && tenant.plan_tier === "internal_root") {
-    hotSyncInternalRootEnv(params.provider, params.secretPayload);
-  }
-  return { id: saved[0]?.id || connId };
-}
-async function getDecryptedTenantConnection(tenantId, provider) {
-  const tenant = await getTenantById(tenantId);
-  if (!tenant) return null;
-  const rows = asRows2(
-    await q("SELECT * FROM vault_provider_connections WHERE tenant_id = $1 AND provider = $2 LIMIT 1", [
-      tenantId,
-      provider
-    ]).catch(() => [])
-  );
-  const row = rows[0];
-  if (!row) return null;
-  const dek = unwrapTenantDek(tenant.encrypted_dek, tenant.dek_iv_hex, tenant.dek_tag_hex);
-  const secret = decryptWithTenantDek(row.encrypted_secret, row.secret_iv_hex, row.secret_tag_hex, dek);
-  const scopes = Array.isArray(row.scopes) ? row.scopes : JSON.parse(String(row.scopes || "[]"));
-  return {
-    id: row.id,
-    tenant_id: row.tenant_id,
-    provider: row.provider,
-    display_name: row.display_name,
-    auth_type: row.auth_type,
-    base_url: row.base_url,
-    scopes,
-    expires_at: row.expires_at ? new Date(row.expires_at).toISOString() : null,
-    health_status: row.health_status,
-    secret
-  };
-}
-function upsertEnvVar(key, value) {
-  if (!value) return;
-  const envPath = path16.join(UNIVERSAL_VAULT_ROOT, ".env");
-  try {
-    let raw = fs10.existsSync(envPath) ? fs10.readFileSync(envPath, "utf8") : "";
-    const line = `${key}="${value.replace(/"/g, '\\"')}"`;
-    const re = new RegExp(`^${key}=.*$`, "m");
-    raw = re.test(raw) ? raw.replace(re, line) : `${raw.trimEnd()}
-${line}
-`;
-    fs10.writeFileSync(envPath, raw, "utf8");
-    try {
-      fs10.chmodSync(envPath, 384);
-    } catch {
-    }
-    process.env[key] = value;
-  } catch {
-  }
-}
-function hotSyncInternalRootEnv(provider, payload) {
-  if (provider === "meta" && payload.access_token) {
-    upsertEnvVar("FACEBOOK_PAGE_ACCESS_TOKEN", String(payload.access_token));
-    upsertEnvVar("INSTAGRAM_ACCESS_TOKEN", String(payload.access_token));
-  } else if (provider === "instagram" && payload.access_token) {
-    upsertEnvVar("INSTAGRAM_ACCESS_TOKEN", String(payload.access_token));
-  } else if (provider === "gemini" && payload.api_key) {
-    upsertEnvVar("GEMINI_API_KEY", String(payload.api_key));
-    upsertEnvVar("GOOGLE_GENAI_API_KEY", String(payload.api_key));
-  } else if (provider === "google_workspace") {
-    if (payload.access_token) upsertEnvVar("GOOGLE_ACCESS_TOKEN", String(payload.access_token));
-    if (payload.refresh_token) upsertEnvVar("GOOGLE_REFRESH_TOKEN", String(payload.refresh_token));
-  } else if (provider === "youtube") {
-    if (payload.access_token) upsertEnvVar("YOUTUBE_ACCESS_TOKEN", String(payload.access_token));
-    if (payload.refresh_token) upsertEnvVar("YOUTUBE_REFRESH_TOKEN", String(payload.refresh_token));
-  }
-}
-function ensureInternalHmacSecret() {
-  const existing = String(process.env.VAULT_INTERNAL_HMAC_SECRET || "").trim();
-  if (existing.length >= 32) return existing;
-  const envPath = path16.join(UNIVERSAL_VAULT_ROOT, ".env");
-  try {
-    if (fs10.existsSync(envPath)) {
-      const m = fs10.readFileSync(envPath, "utf8").match(/^VAULT_INTERNAL_HMAC_SECRET=["']?([^"'\r\n]+)["']?$/m);
-      if (m) {
-        process.env.VAULT_INTERNAL_HMAC_SECRET = m[1];
-        return m[1];
-      }
-    }
-  } catch {
-  }
-  const generated = crypto11.randomBytes(32).toString("hex");
-  process.env.VAULT_INTERNAL_HMAC_SECRET = generated;
-  try {
-    fs10.appendFileSync(envPath, `
-VAULT_INTERNAL_HMAC_SECRET="${generated}"
-`, "utf8");
-    try {
-      fs10.chmodSync(envPath, 384);
-    } catch {
-    }
-  } catch {
-  }
-  return generated;
-}
-async function mintTenantUniversalToken(params) {
-  const existing = asRows2(
-    await q("SELECT * FROM vault_universal_tokens WHERE tenant_id = $1 AND label = $2 AND active = TRUE LIMIT 1", [
-      params.tenantId,
-      params.label
-    ]).catch(() => [])
-  );
-  if (existing[0] && !params.rotateIfExists) {
-    return { rawToken: null, record: existing[0], alreadyExisted: true };
-  }
-  const tenant = await getTenantById(params.tenantId);
-  const isInternalRoot = tenant?.plan_tier === "internal_root";
-  const envPrefix = params.environment || (isInternalRoot ? "iwg_inf" : "live");
-  const rawToken = `univ_${envPrefix}_${crypto11.randomBytes(24).toString("hex")}`;
-  const tokenPrefix = rawToken.slice(0, 22);
-  const tokenHash = sha256(rawToken);
-  const providers = params.allowedProviders?.length ? params.allowedProviders : ["*"];
-  const methods = params.allowedMethods?.length ? params.allowedMethods : ["GET", "POST", "PUT", "PATCH", "DELETE"];
-  const isEternal = params.isEternal !== void 0 ? params.isEternal : true;
-  const expiresAt = isEternal ? null : params.expiresAt || null;
-  const unlimitedQuota = params.unlimitedQuota !== void 0 ? params.unlimitedQuota : isInternalRoot;
-  const rpm = unlimitedQuota ? null : params.rateLimitPerMin ?? tenant?.rate_limit_per_min ?? 120;
-  if (existing[0]) {
-    await q(
-      `UPDATE vault_universal_tokens
-       SET environment = $2, token_prefix = $3, token_hash = $4, allowed_providers = $5::jsonb,
-           allowed_methods = $6::jsonb, rate_limit_per_min = $7, is_eternal = $8,
-           expires_at = $9, unlimited_quota = $10, active = TRUE
-       WHERE id = $1`,
-      [existing[0].id, envPrefix, tokenPrefix, tokenHash, JSON.stringify(providers), JSON.stringify(methods), rpm, isEternal, expiresAt, unlimitedQuota]
-    );
-    const updated = asRows2(await q("SELECT * FROM vault_universal_tokens WHERE id = $1", [existing[0].id]));
-    return { rawToken, record: updated[0], alreadyExisted: false };
-  }
-  const id = `utok_${crypto11.randomBytes(5).toString("hex")}`;
-  await q(
-    `INSERT INTO vault_universal_tokens
-       (id, tenant_id, label, environment, token_prefix, token_hash, allowed_providers, allowed_methods, rate_limit_per_min, is_eternal, expires_at, unlimited_quota, active, created_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$12,TRUE,now())`,
-    [id, params.tenantId, params.label, envPrefix, tokenPrefix, tokenHash, JSON.stringify(providers), JSON.stringify(methods), rpm, isEternal, expiresAt, unlimitedQuota]
-  );
-  const inserted = asRows2(await q("SELECT * FROM vault_universal_tokens WHERE id = $1", [id]));
-  return { rawToken, record: inserted[0], alreadyExisted: false };
-}
-async function verifyTenantUniversalToken(rawToken) {
-  const clean = String(rawToken || "").trim();
-  if (!/^univ_(live|test|iwg|iwg_inf)_[0-9a-f]+$/i.test(clean)) {
-    return { ok: false, error: "Invalid universal token format (expected univ_live_..., univ_test_..., univ_iwg_..., or univ_iwg_inf_...)" };
-  }
-  const hash = sha256(clean);
-  const rows = asRows2(
-    await q("SELECT * FROM vault_universal_tokens WHERE token_hash = $1 AND active = TRUE LIMIT 1", [hash]).catch(() => [])
-  );
-  const token = rows[0];
-  if (!token) return { ok: false, error: "Universal token not found or revoked" };
-  if (!token.is_eternal && token.expires_at && new Date(token.expires_at).getTime() < Date.now()) {
-    return { ok: false, error: "Universal token has expired" };
-  }
-  const tenant = await getTenantById(token.tenant_id);
-  if (!tenant) return { ok: false, error: "Associated tenant not found" };
-  await q("UPDATE vault_universal_tokens SET last_used_at = now() WHERE id = $1", [token.id]).catch(() => {
-  });
-  return {
-    ok: true,
-    token: {
-      ...token,
-      is_eternal: token.is_eternal !== false,
-      unlimited_quota: Boolean(token.unlimited_quota) || tenant.plan_tier === "internal_root",
-      allowed_providers: Array.isArray(token.allowed_providers) ? token.allowed_providers : JSON.parse(String(token.allowed_providers || '["*"]')),
-      allowed_methods: Array.isArray(token.allowed_methods) ? token.allowed_methods : JSON.parse(String(token.allowed_methods || '["GET","POST","PUT","PATCH","DELETE"]'))
-    },
-    tenant
-  };
-}
-
 // src/ops/telemetryService.ts
 init_db();
-import os from "node:os";
-import fs11 from "node:fs";
-import path17 from "node:path";
+import os2 from "node:os";
+import fs13 from "node:fs";
+import path18 from "node:path";
 import { exec } from "node:child_process";
-import { promisify as promisify4 } from "node:util";
+import { promisify as promisify5 } from "node:util";
 import { fileURLToPath as fileURLToPath12 } from "node:url";
-var execAsync = promisify4(exec);
-var __dirname10 = path17.dirname(fileURLToPath12(import.meta.url));
-var OPS_REPO_ROOT = path17.basename(__dirname10) === "api" ? path17.resolve(__dirname10, "..") : path17.resolve(__dirname10, "..", "..");
+var execAsync = promisify5(exec);
+var __dirname10 = path18.dirname(fileURLToPath12(import.meta.url));
+var OPS_REPO_ROOT = path18.basename(__dirname10) === "api" ? path18.resolve(__dirname10, "..") : path18.resolve(__dirname10, "..", "..");
 var IS_LINUX = process.platform === "linux";
 function kingExecEnv() {
   const uid2 = typeof process.getuid === "function" ? process.getuid() : 1001;
@@ -23036,11 +23536,11 @@ function getTodayDateMst2() {
 }
 async function collectMissionControlTelemetry() {
   const startedAt = Date.now();
-  const totalMemMb = Math.round(os.totalmem() / (1024 * 1024));
-  const freeMemMb = Math.round(os.freemem() / (1024 * 1024));
+  const totalMemMb = Math.round(os2.totalmem() / (1024 * 1024));
+  const freeMemMb = Math.round(os2.freemem() / (1024 * 1024));
   const usedMemMb = totalMemMb - freeMemMb;
-  const cpuCount = Math.max(1, os.cpus().length);
-  const load1m = os.loadavg()[0] || 0;
+  const cpuCount = Math.max(1, os2.cpus().length);
+  const load1m = os2.loadavg()[0] || 0;
   const cpuLoadPct = Math.min(100, Math.round(load1m / cpuCount * 100));
   const [
     diskRes,
@@ -23123,9 +23623,9 @@ async function collectMissionControlTelemetry() {
   let publishedFbToday = 0;
   let publishedIgToday = 0;
   try {
-    const qFile = path17.join(OPS_REPO_ROOT, "server", "data", "social_queue", `queue-${todayMst}.json`);
-    if (fs11.existsSync(qFile)) {
-      const qData = JSON.parse(fs11.readFileSync(qFile, "utf8"));
+    const qFile = path18.join(OPS_REPO_ROOT, "server", "data", "social_queue", `queue-${todayMst}.json`);
+    if (fs13.existsSync(qFile)) {
+      const qData = JSON.parse(fs13.readFileSync(qFile, "utf8"));
       const list = Array.isArray(qData?.posts) ? qData.posts : [];
       queuedToday = list.length;
       publishedFbToday = list.filter((p) => p.facebook_post_id || p.status === "published").length;
@@ -23142,9 +23642,9 @@ async function collectMissionControlTelemetry() {
     collectionMs: Date.now() - startedAt,
     globalStatus,
     host: {
-      hostname: os.hostname(),
+      hostname: os2.hostname(),
       platform: process.platform,
-      uptimeSec: Math.round(os.uptime()),
+      uptimeSec: Math.round(os2.uptime()),
       cpuLoadPct,
       loadAvg1m: Number(load1m.toFixed(2)),
       ramUsedMb: usedMemMb,
@@ -23166,9 +23666,9 @@ async function collectMissionControlTelemetry() {
       ericaVoiceLock: "Despina",
       pulseAudio,
       sarahDeep: sarahDeepHttp,
-      callsToday: Number(asRows2(callsToday)[0]?.cnt || 0),
-      appointmentsToday: Number(asRows2(apptsToday)[0]?.cnt || 0),
-      shiftDirective: asRows2(shiftDirectiveRes)[0] || {
+      callsToday: Number(asRows(callsToday)[0]?.cnt || 0),
+      appointmentsToday: Number(asRows(apptsToday)[0]?.cnt || 0),
+      shiftDirective: asRows(shiftDirectiveRes)[0] || {
         shift_date: todayMst,
         shift_approved: true,
         paused: false,
@@ -23181,30 +23681,30 @@ async function collectMissionControlTelemetry() {
       queuedToday,
       publishedFbToday,
       publishedIgToday,
-      socialPostsDbToday: Number(asRows2(socialPostsToday)[0]?.cnt || 0),
-      daily65PlusPhotosToday: Number(asRows2(dailyPhotosRes)[0]?.cnt || 0),
-      eternalTokens: asRows2(eternalTokensRes),
-      keyPool: asRows2(keyPoolRes)
+      socialPostsDbToday: Number(asRows(socialPostsToday)[0]?.cnt || 0),
+      daily65PlusPhotosToday: Number(asRows(dailyPhotosRes)[0]?.cnt || 0),
+      eternalTokens: asRows(eternalTokensRes),
+      keyPool: asRows(keyPoolRes)
     },
-    recentAudits: asRows2(recentAuditsRes)
+    recentAudits: asRows(recentAuditsRes)
   };
 }
 
 // src/ops/serviceController.ts
 init_db();
-import crypto14 from "node:crypto";
-import fs13 from "node:fs";
-import path18 from "node:path";
+import crypto15 from "node:crypto";
+import fs15 from "node:fs";
+import path19 from "node:path";
 import { exec as exec2 } from "node:child_process";
-import { promisify as promisify5 } from "node:util";
+import { promisify as promisify6 } from "node:util";
 import WebSocket from "ws";
 
 // src/universal-vault/refresherWorker.ts
 init_db();
-import crypto12 from "node:crypto";
+import crypto13 from "node:crypto";
 var GRAPH_FB3 = "https://graph.facebook.com/v21.0";
 async function runTenantScopeDoctor(params) {
-  const signedToken = crypto12.randomBytes(20).toString("hex");
+  const signedToken = crypto13.randomBytes(20).toString("hex");
   const reconnectUrl = `${PUBLIC_CLOUD_BASE_URL}/vault/reconnect/${signedToken}`;
   let diagnosis = `Provider "${params.provider}" returned HTTP ${params.statusCode}: ${params.errorMessage}. Click the 1-click reconnect link to restore permissions.`;
   let missingScope = "reauthorization_required";
@@ -23315,7 +23815,7 @@ async function refreshTenantOAuthConnection(tenantId, provider) {
 var workerStarted = false;
 var lastDailyProbeMs = 0;
 async function runMultiTenantRefreshCycle() {
-  const rows = asRows2(
+  const rows = asRows(
     await q("SELECT id, tenant_id, provider, auth_type, expires_at FROM vault_provider_connections").catch(() => [])
   );
   let refreshed = 0;
@@ -23370,8 +23870,8 @@ function startMultiTenantRefresherWorker() {
 
 // server/src/services/sarahMorningShiftEngine.ts
 init_db();
-import fs12 from "node:fs";
-import crypto13 from "node:crypto";
+import fs14 from "node:fs";
+import crypto14 from "node:crypto";
 
 // src/audio/sarahRealtimeSupervisor.ts
 var FORBIDDEN_POST_ENROLLMENT_REGEX = /\bAEP\b|Annual Enrollment Period|December 7\s+deadline|Open Enrollment\s+rush/i;
@@ -23426,8 +23926,8 @@ function parseHhMmToMinutes(hhmm) {
 }
 function readMorningBriefFile() {
   try {
-    if (fs12.existsSync(MORNING_BRIEF_JSON_PATH)) {
-      return JSON.parse(fs12.readFileSync(MORNING_BRIEF_JSON_PATH, "utf8"));
+    if (fs14.existsSync(MORNING_BRIEF_JSON_PATH)) {
+      return JSON.parse(fs14.readFileSync(MORNING_BRIEF_JSON_PATH, "utf8"));
     }
   } catch {
   }
@@ -23573,7 +24073,7 @@ async function triggerMorningReportToWorkCall(attemptNumber = 1) {
   ).catch(() => {
   });
   await insert("sarah_call_audits", {
-    id: `brief-${crypto13.randomBytes(4).toString("hex")}`,
+    id: `brief-${crypto14.randomBytes(4).toString("hex")}`,
     lead_id: null,
     direction: "outbound_briefing",
     phone: ownerPhone,
@@ -23639,7 +24139,7 @@ async function morningShiftTick() {
     `[Sarah 9:30 AM Outbound Dialer] Queued Post-Enrollment Complimentary Review call -> ${firstName} (${prospect.phone}) [focus=${directive.focus_filter || "all"}]`
   );
   await insert("sarah_call_audits", {
-    id: `out-${crypto13.randomBytes(4).toString("hex")}`,
+    id: `out-${crypto14.randomBytes(4).toString("hex")}`,
     lead_id: prospect.id,
     direction: "outbound",
     phone: prospect.phone,
@@ -23665,7 +24165,7 @@ function startSarahMorningShiftScheduler() {
 }
 
 // src/ops/serviceController.ts
-var execAsync2 = promisify5(exec2);
+var execAsync2 = promisify6(exec2);
 var IS_LINUX2 = process.platform === "linux";
 var ALLOWED_PM2_TARGETS = /* @__PURE__ */ new Set([
   "sarah-server",
@@ -23713,10 +24213,10 @@ async function runShell(cmd, timeout = 3e4) {
 function ensureOpsMasterPin() {
   const fromEnv = String(process.env.OPS_MASTER_PIN || "").trim();
   if (fromEnv.length >= 6) return fromEnv;
-  const envPath = path18.join(OPS_REPO_ROOT, ".env");
+  const envPath = path19.join(OPS_REPO_ROOT, ".env");
   try {
-    if (fs13.existsSync(envPath)) {
-      const raw = fs13.readFileSync(envPath, "utf8");
+    if (fs15.existsSync(envPath)) {
+      const raw = fs15.readFileSync(envPath, "utf8");
       const m = raw.match(/^OPS_MASTER_PIN=["']?([^"'\r\n]+)["']?$/m);
       if (m && m[1].trim().length >= 6) {
         process.env.OPS_MASTER_PIN = m[1].trim();
@@ -23726,21 +24226,21 @@ function ensureOpsMasterPin() {
   } catch {
   }
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = crypto14.randomBytes(8);
+  const bytes = crypto15.randomBytes(8);
   let generated = "";
   for (let i = 0; i < 8; i++) {
     generated += alphabet[bytes[i] % alphabet.length];
   }
   process.env.OPS_MASTER_PIN = generated;
   try {
-    let raw = fs13.existsSync(envPath) ? fs13.readFileSync(envPath, "utf8") : "";
+    let raw = fs15.existsSync(envPath) ? fs15.readFileSync(envPath, "utf8") : "";
     const line = `OPS_MASTER_PIN="${generated}"`;
     raw = /^OPS_MASTER_PIN=.*$/m.test(raw) ? raw.replace(/^OPS_MASTER_PIN=.*$/m, line) : `${raw.trimEnd()}
 ${line}
 `;
-    fs13.writeFileSync(envPath, raw, "utf8");
+    fs15.writeFileSync(envPath, raw, "utf8");
     try {
-      fs13.chmodSync(envPath, 384);
+      fs15.chmodSync(envPath, 384);
     } catch {
     }
   } catch {
@@ -23752,7 +24252,7 @@ function verifyOpsPin(suppliedPin) {
   const cleanSupplied = String(suppliedPin || "").trim();
   if (!cleanSupplied || cleanSupplied.length !== expected.length) return false;
   try {
-    return crypto14.timingSafeEqual(Buffer.from(cleanSupplied, "utf8"), Buffer.from(expected, "utf8"));
+    return crypto15.timingSafeEqual(Buffer.from(cleanSupplied, "utf8"), Buffer.from(expected, "utf8"));
   } catch {
     return false;
   }
@@ -23769,7 +24269,7 @@ function checkOpsRateLimit(actorKey) {
   return { allowed: true, remaining: RATE_LIMIT_MAX_PER_MIN - prev.length };
 }
 async function logOpsAudit(entry) {
-  const id = `ops_${crypto14.randomBytes(8).toString("hex")}`;
+  const id = `ops_${crypto15.randomBytes(8).toString("hex")}`;
   try {
     await q(
       `INSERT INTO ops_service_audit_log
@@ -23866,14 +24366,14 @@ async function handleCaptureBrowserSpy(target) {
       `ffmpeg -y -loglevel error -f x11grab -video_size 1280x800 -i :99 -vframes 1 "${outFile}" 2>/dev/null || import -display :99 -window root "${outFile}" 2>/dev/null`,
       8e3
     );
-    if (grab.ok && fs13.existsSync(outFile)) {
-      const buf = fs13.readFileSync(outFile);
+    if (grab.ok && fs15.existsSync(outFile)) {
+      const buf = fs15.readFileSync(outFile);
       if (buf.length > 100) {
         screenshotDataUri = `data:image/png;base64,${buf.toString("base64")}`;
         method = "xvfb_x11grab";
       }
-    } else if (fs13.existsSync("/tmp/gv-live-status.png")) {
-      const buf = fs13.readFileSync("/tmp/gv-live-status.png");
+    } else if (fs15.existsSync("/tmp/gv-live-status.png")) {
+      const buf = fs15.readFileSync("/tmp/gv-live-status.png");
       if (buf.length > 100) {
         screenshotDataUri = `data:image/png;base64,${buf.toString("base64")}`;
         method = "cached_gv_status_png";
@@ -24027,7 +24527,7 @@ async function executeOpsAction(input) {
           result = { ok: true, command: sub, data: await runMultiTenantRefreshCycle() };
         } else if (sub === "clear_key_cooldowns") {
           await q("UPDATE vault_upstream_key_pool SET cooldown_until = NULL, status = 'healthy' WHERE status != 'disabled'");
-          const rows = asRows2(await q("SELECT id, provider, label, status FROM vault_upstream_key_pool"));
+          const rows = asRows(await q("SELECT id, provider, label, status FROM vault_upstream_key_pool"));
           result = { ok: true, command: sub, cleared: rows.length, keys: rows };
         } else if (sub === "mint_eternal_token") {
           const label = String(params.label || `ops-agent-${Date.now().toString(36)}`).trim();
@@ -24106,11 +24606,11 @@ async function executeOpsAction(input) {
 }
 
 // src/ops/logDoctor.ts
-import fs14 from "node:fs";
-import path19 from "node:path";
+import fs16 from "node:fs";
+import path20 from "node:path";
 import { exec as exec3 } from "node:child_process";
-import { promisify as promisify6 } from "node:util";
-var execAsync3 = promisify6(exec3);
+import { promisify as promisify7 } from "node:util";
+var execAsync3 = promisify7(exec3);
 var IS_LINUX3 = process.platform === "linux";
 var ALLOWED_LOG_SERVICES = /* @__PURE__ */ new Set([
   "sarah-server",
@@ -24130,13 +24630,13 @@ var SAFE_AUTO_FIX_ACTIONS = /* @__PURE__ */ new Set([
 ]);
 function tailFileLines(filePath, maxLines) {
   try {
-    if (!fs14.existsSync(filePath)) return "";
-    const stat = fs14.statSync(filePath);
+    if (!fs16.existsSync(filePath)) return "";
+    const stat = fs16.statSync(filePath);
     const readBytes = Math.min(stat.size, 128 * 1024);
-    const fd = fs14.openSync(filePath, "r");
+    const fd = fs16.openSync(filePath, "r");
     const buf = Buffer.alloc(readBytes);
-    fs14.readSync(fd, buf, 0, readBytes, Math.max(0, stat.size - readBytes));
-    fs14.closeSync(fd);
+    fs16.readSync(fd, buf, 0, readBytes, Math.max(0, stat.size - readBytes));
+    fs16.closeSync(fd);
     const lines = buf.toString("utf8").split(/\r?\n/);
     return lines.slice(-maxLines).join("\n").trim();
   } catch {
@@ -24146,11 +24646,11 @@ function tailFileLines(filePath, maxLines) {
 function findLatestPm2Log(service, stream) {
   const dir = "/home/king/.pm2/logs";
   try {
-    if (!fs14.existsSync(dir)) return null;
+    if (!fs16.existsSync(dir)) return null;
     const prefix = `${service}-${stream}`;
-    const matches = fs14.readdirSync(dir).filter((f) => f.startsWith(prefix) && f.endsWith(".log")).map((f) => {
-      const full = path19.join(dir, f);
-      return { full, mtime: fs14.statSync(full).mtimeMs };
+    const matches = fs16.readdirSync(dir).filter((f) => f.startsWith(prefix) && f.endsWith(".log")).map((f) => {
+      const full = path20.join(dir, f);
+      return { full, mtime: fs16.statSync(full).mtimeMs };
     }).sort((a, b) => b.mtime - a.mtime);
     return matches[0]?.full || null;
   } catch {
@@ -24208,9 +24708,9 @@ async function getServiceLogs(service, requestedLines = 150) {
   const stdout = outPath ? tailFileLines(outPath, lines) : "";
   const stderr = errPath ? tailFileLines(errPath, Math.min(lines, 100)) : "";
   const combined = [
-    stdout ? `=== STDOUT (${path19.basename(outPath || "")}) ===
+    stdout ? `=== STDOUT (${path20.basename(outPath || "")}) ===
 ${stdout}` : "",
-    stderr ? `=== STDERR (${path19.basename(errPath || "")}) ===
+    stderr ? `=== STDERR (${path20.basename(errPath || "")}) ===
 ${stderr}` : ""
   ].filter(Boolean).join("\n\n");
   return {
@@ -24438,7 +24938,7 @@ opsControlRouter.post("/diagnose/:service", async (req, res) => {
 });
 opsControlRouter.get("/audit", async (_req, res) => {
   try {
-    const rows = asRows2(
+    const rows = asRows(
       await q("SELECT * FROM ops_service_audit_log ORDER BY created_at DESC LIMIT 50").catch(() => [])
     );
     res.json({ ok: true, audits: rows });
@@ -24451,20 +24951,20 @@ opsControlRouter.get("/audit", async (_req, res) => {
 init_config();
 init_db();
 import { Router as Router13 } from "express";
-import crypto19 from "node:crypto";
+import crypto20 from "node:crypto";
 import jwt3 from "jsonwebtoken";
 import bcrypt3 from "bcryptjs";
 
 // src/universal-vault/keyPool.ts
 init_db();
-import crypto15 from "node:crypto";
+import crypto16 from "node:crypto";
 var poolCache = /* @__PURE__ */ new Map();
 async function addKeyToUpstreamPool(params) {
   const tenant = await getTenantById(params.tenantId);
   if (!tenant) throw new Error(`Tenant ${params.tenantId} not found`);
   const dek = unwrapTenantDek(tenant.encrypted_dek, tenant.dek_iv_hex, tenant.dek_tag_hex);
   const enc = encryptWithTenantDek({ key: params.rawKey }, dek);
-  const id = `kp_${params.provider.replace(/[^a-z0-9]/g, "").slice(0, 8)}_${crypto15.randomBytes(4).toString("hex")}`;
+  const id = `kp_${params.provider.replace(/[^a-z0-9]/g, "").slice(0, 8)}_${crypto16.randomBytes(4).toString("hex")}`;
   await q(
     `INSERT INTO vault_upstream_key_pool
        (id, tenant_id, provider, label, encrypted_key, key_iv_hex, key_tag_hex, priority, rpm_limit, cooldown_until, total_calls, failover_count, status, created_at, updated_at)
@@ -24491,7 +24991,7 @@ async function addKeyToUpstreamPool(params) {
     ]
   );
   poolCache.delete(`${params.tenantId}:${params.provider}`);
-  const rows = asRows2(
+  const rows = asRows(
     await q("SELECT id FROM vault_upstream_key_pool WHERE tenant_id = $1 AND provider = $2 AND label = $3 LIMIT 1", [
       params.tenantId,
       params.provider,
@@ -24501,7 +25001,7 @@ async function addKeyToUpstreamPool(params) {
   return { id: rows[0]?.id || id, provider: params.provider, label: params.label };
 }
 async function listUpstreamKeyPool(tenantId) {
-  const rows = asRows2(
+  const rows = asRows(
     await q(
       `SELECT id, provider, label, priority, rpm_limit, cooldown_until, total_calls, failover_count, status, updated_at
        FROM vault_upstream_key_pool
@@ -24532,7 +25032,7 @@ async function getHealthyPoolKeys(tenantId, provider) {
     const tenant = await getTenantById(tenantId);
     if (!tenant) return [];
     const dek = unwrapTenantDek(tenant.encrypted_dek, tenant.dek_iv_hex, tenant.dek_tag_hex);
-    const rows = asRows2(
+    const rows = asRows(
       await q(
         `SELECT * FROM vault_upstream_key_pool
          WHERE tenant_id = $1 AND provider = $2 AND status != 'disabled'
@@ -24651,7 +25151,7 @@ async function runLive429FailoverTest(tenantId = "tenant_0_iwg_internal", provid
 
 // src/universal-vault/tenantBootstrap.ts
 init_db();
-import crypto16 from "node:crypto";
+import crypto17 from "node:crypto";
 import bcrypt2 from "bcryptjs";
 var INTERNAL_ROOT_SLUG = "iwg-internal";
 async function createTenantWorkspace(params) {
@@ -24664,7 +25164,7 @@ async function createTenantWorkspace(params) {
   const tier = params.planTier || "starter";
   const limits = PLAN_QUOTAS[tier] || PLAN_QUOTAS.starter;
   const wrapped = generateWrappedTenantDek();
-  const tenantId = cleanSlug === INTERNAL_ROOT_SLUG ? "tenant_0_iwg_internal" : `ten_${crypto16.randomBytes(5).toString("hex")}`;
+  const tenantId = cleanSlug === INTERNAL_ROOT_SLUG ? "tenant_0_iwg_internal" : `ten_${crypto17.randomBytes(5).toString("hex")}`;
   await q(
     `INSERT INTO vault_tenants
        (id, slug, name, plan_tier, monthly_quota, rate_limit_per_min, encrypted_dek, dek_iv_hex, dek_tag_hex, owner_email, created_at, updated_at)
@@ -24684,7 +25184,7 @@ async function createTenantWorkspace(params) {
   );
   let member = null;
   if (params.ownerEmail && params.password) {
-    const memberId = `vmem_${crypto16.randomBytes(5).toString("hex")}`;
+    const memberId = `vmem_${crypto17.randomBytes(5).toString("hex")}`;
     const passHash = bcrypt2.hashSync(params.password, 10);
     await q(
       `INSERT INTO vault_tenant_members (id, tenant_id, email, password_hash, name, role, created_at)
@@ -24692,7 +25192,7 @@ async function createTenantWorkspace(params) {
        ON CONFLICT (email) DO NOTHING`,
       [memberId, tenantId, params.ownerEmail.toLowerCase(), passHash, params.ownerName || params.name]
     );
-    const mRows = asRows2(await q("SELECT id, tenant_id, email, name, role FROM vault_tenant_members WHERE email = $1", [params.ownerEmail.toLowerCase()]));
+    const mRows = asRows(await q("SELECT id, tenant_id, email, name, role FROM vault_tenant_members WHERE email = $1", [params.ownerEmail.toLowerCase()]));
     member = mRows[0] || null;
   }
   const tenant = await getTenantBySlug(cleanSlug);
@@ -24840,7 +25340,7 @@ async function bootstrapInternalRootTenant(rotateMasterToken = false) {
 }
 
 // src/universal-vault/connectors.ts
-import crypto17 from "node:crypto";
+import crypto18 from "node:crypto";
 var GRAPH_FB4 = "https://graph.facebook.com/v21.0";
 var oauthStateStore = /* @__PURE__ */ new Map();
 var V1_OAUTH_CALLBACKS = {
@@ -24850,7 +25350,7 @@ var V1_OAUTH_CALLBACKS = {
   youtube: `${PUBLIC_CLOUD_BASE_URL}/api/v1/vault/oauth/youtube/callback`
 };
 function startTenantOAuthFlow(params) {
-  const state2 = crypto17.randomBytes(16).toString("hex");
+  const state2 = crypto18.randomBytes(16).toString("hex");
   oauthStateStore.set(state2, {
     tenantId: params.tenantId,
     provider: params.provider,
@@ -24990,7 +25490,7 @@ async function completeTenantOAuthCallback(provider, code, state2) {
 
 // src/universal-vault/proxyGateway.ts
 init_db();
-import crypto18 from "node:crypto";
+import crypto19 from "node:crypto";
 var GRAPH_FB5 = "https://graph.facebook.com/v21.0";
 var rateBuckets = /* @__PURE__ */ new Map();
 function checkRateLimit(tokenId, limitPerMin) {
@@ -25009,7 +25509,7 @@ async function checkMonthlyQuota(tenant) {
   if (tenant.plan_tier === "internal_root") {
     return { ok: true, used: 0, limit: 999999999 };
   }
-  const rows = asRows2(
+  const rows = asRows(
     await q(
       `SELECT COUNT(*)::int AS cnt FROM vault_usage_ledger
        WHERE tenant_id = $1 AND created_at >= date_trunc('month', now())`,
@@ -25026,7 +25526,7 @@ function logUsageAsync(entry) {
        (id, tenant_id, token_id, connection_id, provider, method, endpoint_path, status_code, latency_ms, error_detail, created_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())`,
     [
-      `ul_${crypto18.randomBytes(5).toString("hex")}`,
+      `ul_${crypto19.randomBytes(5).toString("hex")}`,
       entry.tenantId,
       entry.tokenId,
       entry.connectionId || null,
@@ -25049,7 +25549,7 @@ async function executeUniversalProxy(opts) {
   const { token, tenant } = auth2;
   const method = opts.method.toUpperCase();
   if (opts.requestedConnectionId) {
-    const connCheck = asRows2(
+    const connCheck = asRows(
       await q("SELECT id, tenant_id FROM vault_provider_connections WHERE id = $1 LIMIT 1", [
         opts.requestedConnectionId
       ]).catch(() => [])
@@ -25212,7 +25712,7 @@ async function handleUniversalMcpRequest(rawToken, rpcBody) {
   const rpcMethod = String(rpcBody?.method || "tools/list");
   const { tenant, token } = auth2;
   if (rpcMethod === "tools/list") {
-    const conns = asRows2(
+    const conns = asRows(
       await q("SELECT id, provider, display_name, auth_type, health_status FROM vault_provider_connections WHERE tenant_id = $1", [
         tenant.id
       ]).catch(() => [])
@@ -25343,7 +25843,7 @@ universalVaultV1Router.post("/auth/login", async (req, res) => {
   try {
     const email = String(req.body?.email || "").trim().toLowerCase();
     const password = String(req.body?.password || "").trim();
-    const rows = asRows2(await q("SELECT * FROM vault_tenant_members WHERE email = $1 LIMIT 1", [email]).catch(() => []));
+    const rows = asRows(await q("SELECT * FROM vault_tenant_members WHERE email = $1 LIMIT 1", [email]).catch(() => []));
     const member = rows[0];
     if (!member || !bcrypt3.compareSync(password, member.password_hash)) {
       return res.status(401).json({ ok: false, error: "Invalid email or password" });
@@ -25368,7 +25868,7 @@ universalVaultV1Router.get("/overview", async (req, res) => {
   if (!ctx) return res.status(401).json({ ok: false, error: "Unauthorized workspace session" });
   const tenant = await getTenantById(ctx.tenantId);
   if (!tenant) return res.status(404).json({ ok: false, error: "Tenant not found" });
-  const connections = asRows2(
+  const connections = asRows(
     await q(
       `SELECT id, tenant_id, provider, display_name, auth_type, base_url, byo_oauth_client_id, scopes,
               expires_at, health_status, last_verified_at, last_error, ai_diagnosis, reconnect_token, updated_at
@@ -25376,7 +25876,7 @@ universalVaultV1Router.get("/overview", async (req, res) => {
       [tenant.id]
     ).catch(() => [])
   ).map((c) => ({ ...c, scopes: Array.isArray(c.scopes) ? c.scopes : JSON.parse(String(c.scopes || "[]")) }));
-  const tokens = asRows2(
+  const tokens = asRows(
     await q(
       `SELECT id, label, environment, token_prefix, allowed_providers, allowed_methods, rate_limit_per_min,
               is_eternal, expires_at, unlimited_quota, active, last_used_at, created_at
@@ -25391,14 +25891,14 @@ universalVaultV1Router.get("/overview", async (req, res) => {
     allowed_methods: Array.isArray(t.allowed_methods) ? t.allowed_methods : JSON.parse(String(t.allowed_methods || '["GET","POST"]'))
   }));
   const keyPool = await listUpstreamKeyPool(tenant.id);
-  const usage = asRows2(
+  const usage = asRows(
     await q(
       `SELECT id, provider, method, endpoint_path, status_code, latency_ms, error_detail, created_at
        FROM vault_usage_ledger WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 30`,
       [tenant.id]
     ).catch(() => [])
   );
-  const monthCount = asRows2(
+  const monthCount = asRows(
     await q(
       `SELECT COUNT(*)::int AS cnt FROM vault_usage_ledger WHERE tenant_id = $1 AND created_at >= date_trunc('month', now())`,
       [tenant.id]
@@ -25512,8 +26012,8 @@ universalVaultV1Router.post("/factory/register-agent", async (req, res) => {
   if (!agentName) return res.status(400).json({ ok: false, error: "agent_name is required" });
   const secret = ensureInternalHmacSecret();
   const providedHmac = String(req.headers["x-iwg-internal-hmac"] || "").trim();
-  const expectedHmac = crypto19.createHmac("sha256", secret).update(agentName).digest("hex");
-  if (!providedHmac || providedHmac.length !== expectedHmac.length || !crypto19.timingSafeEqual(Buffer.from(providedHmac), Buffer.from(expectedHmac))) {
+  const expectedHmac = crypto20.createHmac("sha256", secret).update(agentName).digest("hex");
+  if (!providedHmac || providedHmac.length !== expectedHmac.length || !crypto20.timingSafeEqual(Buffer.from(providedHmac), Buffer.from(expectedHmac))) {
     return res.status(401).json({ ok: false, error: "Invalid x-iwg-internal-hmac signature" });
   }
   await bootstrapInternalRootTenant(false);
@@ -25624,7 +26124,7 @@ universalVaultV1Router.get("/oauth/:provider/callback", async (req, res) => {
 });
 vaultMagicReconnectRouter.get("/reconnect/:signedToken", async (req, res) => {
   const signed = String(req.params.signedToken || "").trim();
-  const rows = asRows2(
+  const rows = asRows(
     await q("SELECT tenant_id, provider FROM vault_provider_connections WHERE reconnect_token = $1 LIMIT 1", [signed]).catch(
       () => []
     )
@@ -25673,7 +26173,7 @@ universalProxyV1Router.post("/mcp", async (req, res) => {
 // server/src/index.ts
 init_realtime();
 init_sarahVoiceService();
-var GV_LOGIN_TOKEN_FILE = path20.join(repoRoot, "server", "data", "gv-login-token.txt");
+var GV_LOGIN_TOKEN_FILE = path21.join(repoRoot, "server", "data", "gv-login-token.txt");
 function getGvVncPort() {
   const n = Number(process.env.GV_VNC_PORT || 6080);
   return Number.isFinite(n) && n > 0 ? n : 6080;
@@ -25902,10 +26402,10 @@ function createApp() {
   });
   const buildLiveWatchdogPayload = async () => {
     const gv = await getGvWatchdogStatus();
-    const tmpDir = process.platform === "win32" ? os2.tmpdir() : "/tmp";
-    const callStatePath = path20.join(tmpDir, "sarah-call-state.json");
-    const missedPngPath = path20.join(tmpDir, "missed-call-debug.png");
-    const liveStatusPngPath = path20.join(tmpDir, "gv-live-status.png");
+    const tmpDir = process.platform === "win32" ? os3.tmpdir() : "/tmp";
+    const callStatePath = path21.join(tmpDir, "sarah-call-state.json");
+    const missedPngPath = path21.join(tmpDir, "missed-call-debug.png");
+    const liveStatusPngPath = path21.join(tmpDir, "gv-live-status.png");
     let liveCallState = { status: "IDLE" };
     if (existsSync7(callStatePath)) {
       try {
@@ -25920,7 +26420,7 @@ function createApp() {
       missedCallDebugScreenshot: existsSync7(missedPngPath) ? missedPngPath : null,
       liveStatusScreenshot: existsSync7(liveStatusPngPath) ? liveStatusPngPath : null
     };
-    const reportPath = path20.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
+    const reportPath = path21.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
     if (existsSync7(reportPath)) {
       try {
         const parsed = JSON.parse(readFileSync7(reportPath, "utf8"));
@@ -26064,15 +26564,15 @@ function createApp() {
   app.use("/vault", vaultMagicReconnectRouter);
   app.use("/go", publicTrackingRouter);
   app.use("/api/go", publicTrackingRouter);
-  const rootPublicMediaDir = path20.join(repoRoot, "public", "media");
+  const rootPublicMediaDir = path21.join(repoRoot, "public", "media");
   if (existsSync7(rootPublicMediaDir)) {
     app.use("/media", express.static(rootPublicMediaDir, { maxAge: "7d" }));
   }
-  const mediaDir = path20.join(repoRoot, "server", "public", "media");
+  const mediaDir = path21.join(repoRoot, "server", "public", "media");
   if (existsSync7(mediaDir)) {
     app.use("/media", express.static(mediaDir, { maxAge: "7d" }));
   }
-  const widgetDir = path20.join(repoRoot, "server", "public");
+  const widgetDir = path21.join(repoRoot, "server", "public");
   if (existsSync7(widgetDir)) {
     app.use("/widget", express.static(widgetDir, { maxAge: "1h" }));
   }
@@ -26091,12 +26591,12 @@ function createApp() {
   app.use("/api/vault", tokenVaultAdminRouter);
   app.use("/api/ops", opsControlRouter);
   app.use("/api", api);
-  const dist = path20.join(repoRoot, "client", "dist");
-  const clientPublic = path20.join(repoRoot, "client", "public");
+  const dist = path21.join(repoRoot, "client", "dist");
+  const clientPublic = path21.join(repoRoot, "client", "public");
   app.use(
     express.static(dist, {
       setHeaders(res, filePath) {
-        if (filePath.includes(`${path20.sep}assets${path20.sep}`)) {
+        if (filePath.includes(`${path21.sep}assets${path21.sep}`)) {
           res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
         } else if (filePath.endsWith("index.html")) {
           res.setHeader("Cache-Control", "no-cache");
@@ -26114,7 +26614,7 @@ function createApp() {
   }
   app.use((req, res, next) => {
     if (req.path.startsWith("/api")) return next();
-    const indexHtml = path20.join(dist, "index.html");
+    const indexHtml = path21.join(dist, "index.html");
     if (!existsSync7(indexHtml)) return next();
     res.setHeader("Cache-Control", "no-cache");
     res.sendFile("index.html", { root: dist });
@@ -26206,9 +26706,9 @@ function attachSarahWebSocket(server) {
   });
   return wss;
 }
-var entryFile = path20.resolve(fileURLToPath13(import.meta.url)).toLowerCase();
-var argvFile = process.argv[1] ? path20.resolve(process.argv[1]).toLowerCase() : "";
-var pm2ExecFile = process.env.pm_exec_path ? path20.resolve(process.env.pm_exec_path).toLowerCase() : "";
+var entryFile = path21.resolve(fileURLToPath13(import.meta.url)).toLowerCase();
+var argvFile = process.argv[1] ? path21.resolve(process.argv[1]).toLowerCase() : "";
+var pm2ExecFile = process.env.pm_exec_path ? path21.resolve(process.env.pm_exec_path).toLowerCase() : "";
 var isMain2 = process.env.NODE_ENV !== "test" && (entryFile === argvFile || entryFile === pm2ExecFile || argvFile.includes("processcontainer"));
 if (isMain2) {
   const app = createApp();
