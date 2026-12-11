@@ -20628,6 +20628,11 @@ async function computePerceptualDHash64(input) {
     const sharpMod = await import(modName);
     const sharpFn = sharpMod?.default || sharpMod;
     if (typeof sharpFn === "function") {
+      try {
+        sharpFn.cache?.(false);
+        sharpFn.concurrency?.(1);
+      } catch {
+      }
       const raw9x8 = await sharpFn(buf).greyscale().resize(9, 8, { fit: "fill" }).raw().toBuffer();
       return pixels9x8ToDHashHex(raw9x8);
     }

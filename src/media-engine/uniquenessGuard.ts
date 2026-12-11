@@ -75,6 +75,10 @@ export async function computePerceptualDHash64(input: Buffer | string): Promise<
     const sharpMod: any = await import(modName);
     const sharpFn = sharpMod?.default || sharpMod;
     if (typeof sharpFn === 'function') {
+      try {
+        sharpFn.cache?.(false);
+        sharpFn.concurrency?.(1);
+      } catch {}
       const raw9x8: Buffer = await sharpFn(buf)
         .greyscale()
         .resize(9, 8, { fit: 'fill' })
