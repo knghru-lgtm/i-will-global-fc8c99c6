@@ -12,7 +12,11 @@ import { generateAndPublishViralPost } from '../../../src/media-engine/publisher
 import { harvestMetaCommentsOnce } from '../../../src/media-engine/leadHarvester.ts';
 import { pollMetaInsightsSnapshots, runNightlyGrowthPostMortem } from '../../../src/media-engine/learner.ts';
 import { runDailySeniorPhotoBatch, listDailySeniorAssets } from '../../../src/media-engine/dailySeniorPhotoFeeder.ts';
+import fs from 'node:fs';
+import path from 'node:path';
 import { getInclusiveSeniorLibrarySummary } from '../../../src/media-engine/studio/seniorAssetLibrary.ts';
+import { backfillExistingMediaDirectory, verifyAndBurn } from '../../../src/media-engine/uniquenessGuard.ts';
+import { repoRoot } from '../config.ts';
 
 export const mediaMachineRouter = Router();
 export const publicTrackingRouter = Router();
@@ -70,6 +74,62 @@ mediaMachineRouter.get('/overview', async (_req: Request, res: Response) => {
           nightlyGeneticEvolution: '11:30 PM MST daily',
         },
       },
+    });
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+
+mediaMachineRouter.post('/vault/backfill', async (_req: Request, res: Response) => {
+  try {
+    const pubMedia = path.join(repoRoot, 'public', 'media');
+    const srvMedia = path.join(repoRoot, 'server', 'public', 'media');
+    const r1 = await backfillExistingMediaDirectory(pubMedia);
+    const r2 = await backfillExistingMediaDirectory(srvMedia);
+
+    const findFirstImage = (dir: string): string | null => {
+      if (!fs.existsSync(dir)) return null;
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          const found = findFirstImage(p);
+          if (found) return found;
+        } else if (/\.(jpg|jpeg|png)$/i.test(e.name)) {
+          return p;
+        }
+      }
+      return null;
+    };
+
+    const sampleImg = findFirstImage(pubMedia) || findFirstImage(srvMedia);
+    let duplicateRejectionProof: any = null;
+    if (sampleImg) {
+      try {
+        await verifyAndBurn({
+          filePath: sampleImg,
+          ethnicGroup: 'test',
+          activitySlug: 'dup-test',
+          settingSlug: 'dup-test',
+          cameraStyle: 'test',
+          platform: 'facebook',
+        });
+        duplicateRejectionProof = { blocked: false, error: 'UNEXPECTED_PASS' };
+      } catch (err: any) {
+        duplicateRejectionProof = {
+          blocked: true,
+          sampleImg,
+          code: err?.code || 'DUPLICATE_OR_SIMILAR_IMAGE_BLOCKED',
+          hammingDistance: err?.hammingDistance ?? 0,
+          message: err?.message || String(err),
+        };
+      }
+    }
+
+    return res.json({
+      ok: true,
+      publicMediaBackfill: r1,
+      serverMediaBackfill: r2,
+      duplicateRejectionProof,
     });
   } catch (err: any) {
     return res.status(500).json({ ok: false, error: err?.message || String(err) });

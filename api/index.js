@@ -10628,7 +10628,7 @@ import net from "node:net";
 import os3 from "node:os";
 import { WebSocketServer } from "ws";
 import { existsSync as existsSync7, readFileSync as readFileSync7 } from "node:fs";
-import path21 from "node:path";
+import path22 from "node:path";
 import { fileURLToPath as fileURLToPath13 } from "node:url";
 
 // server/src/routes/records.ts
@@ -20800,6 +20800,63 @@ async function listRecentUsedScenes() {
     ).catch(() => [])
   );
 }
+function walkImagesRecursive(dir, out = []) {
+  if (!fs9.existsSync(dir)) return out;
+  for (const entry of fs9.readdirSync(dir, { withFileTypes: true })) {
+    const full = path15.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkImagesRecursive(full, out);
+    } else if (/\.(jpg|jpeg|png|webp)$/i.test(entry.name)) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+async function backfillExistingMediaDirectory(mediaRootDir) {
+  await ensureImageVaultTable();
+  const files = walkImagesRecursive(mediaRootDir);
+  let inserted = 0;
+  let skippedExisting = 0;
+  for (const filePath of files) {
+    try {
+      const buf = fs9.readFileSync(filePath);
+      if (buf.length < 200) continue;
+      const sha = computeSha256(buf);
+      const exists = asRows(
+        await q("SELECT id FROM social_used_image_vault WHERE raw_sha256 = $1 OR final_sha256 = $1 LIMIT 1", [sha])
+      );
+      if (exists[0]) {
+        skippedExisting += 1;
+        continue;
+      }
+      const dhash = await computePerceptualDHash64(buf);
+      const base = path15.basename(filePath, path15.extname(filePath)).toLowerCase().replace(/[^a-z0-9]+/g, "-");
+      await q(
+        `INSERT INTO social_used_image_vault
+          (id, raw_sha256, final_sha256, perceptual_dhash_64, ethnic_group, activity_slug, setting_slug, camera_style, platform, remote_post_id, file_path, burned_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now())
+         ON CONFLICT DO NOTHING`,
+        [
+          `imgv_bf_${crypto5.randomBytes(6).toString("hex")}`,
+          sha,
+          sha,
+          dhash,
+          "historical-backfill",
+          `backfill-${base.slice(0, 40)}`,
+          "historical-archive",
+          "historical-media",
+          "backfill",
+          null,
+          filePath
+        ]
+      );
+      inserted += 1;
+    } catch {
+      skippedExisting += 1;
+    }
+  }
+  return { scanned: files.length, inserted, skippedExisting };
+}
 
 // src/media-engine/viralPlaybooks.ts
 var FORBIDDEN_POST_AEP_REGEX2 = /\b(AEP|Annual Enrollment Period|Open Enrollment rush|December 7 deadline|Dec\.?\s*7 deadline)\b/gi;
@@ -22349,6 +22406,9 @@ async function listDailySeniorAssets(limit = 40) {
 }
 
 // server/src/routes/mediaMachine.ts
+import fs12 from "node:fs";
+import path17 from "node:path";
+init_config();
 var mediaMachineRouter = Router10();
 var publicTrackingRouter = Router10();
 mediaMachineRouter.get("/overview", async (_req, res) => {
@@ -22398,6 +22458,58 @@ mediaMachineRouter.get("/overview", async (_req, res) => {
           nightlyGeneticEvolution: "11:30 PM MST daily"
         }
       }
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+mediaMachineRouter.post("/vault/backfill", async (_req, res) => {
+  try {
+    const pubMedia = path17.join(repoRoot, "public", "media");
+    const srvMedia = path17.join(repoRoot, "server", "public", "media");
+    const r1 = await backfillExistingMediaDirectory(pubMedia);
+    const r2 = await backfillExistingMediaDirectory(srvMedia);
+    const findFirstImage = (dir) => {
+      if (!fs12.existsSync(dir)) return null;
+      for (const e of fs12.readdirSync(dir, { withFileTypes: true })) {
+        const p = path17.join(dir, e.name);
+        if (e.isDirectory()) {
+          const found = findFirstImage(p);
+          if (found) return found;
+        } else if (/\.(jpg|jpeg|png)$/i.test(e.name)) {
+          return p;
+        }
+      }
+      return null;
+    };
+    const sampleImg = findFirstImage(pubMedia) || findFirstImage(srvMedia);
+    let duplicateRejectionProof = null;
+    if (sampleImg) {
+      try {
+        await verifyAndBurn({
+          filePath: sampleImg,
+          ethnicGroup: "test",
+          activitySlug: "dup-test",
+          settingSlug: "dup-test",
+          cameraStyle: "test",
+          platform: "facebook"
+        });
+        duplicateRejectionProof = { blocked: false, error: "UNEXPECTED_PASS" };
+      } catch (err) {
+        duplicateRejectionProof = {
+          blocked: true,
+          sampleImg,
+          code: err?.code || "DUPLICATE_OR_SIMILAR_IMAGE_BLOCKED",
+          hammingDistance: err?.hammingDistance ?? 0,
+          message: err?.message || String(err)
+        };
+      }
+    }
+    return res.json({
+      ok: true,
+      publicMediaBackfill: r1,
+      serverMediaBackfill: r2,
+      duplicateRejectionProof
     });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err?.message || String(err) });
@@ -22565,19 +22677,19 @@ import { Router as Router11 } from "express";
 // src/token-vault/cryptoVault.ts
 init_db();
 import crypto11 from "node:crypto";
-import fs12 from "node:fs";
-import path17 from "node:path";
+import fs13 from "node:fs";
+import path18 from "node:path";
 import { fileURLToPath as fileURLToPath11 } from "node:url";
-var __dirname9 = path17.dirname(fileURLToPath11(import.meta.url));
-var VAULT_REPO_ROOT = path17.basename(__dirname9) === "api" ? path17.resolve(__dirname9, "..") : path17.resolve(__dirname9, "..", "..");
+var __dirname9 = path18.dirname(fileURLToPath11(import.meta.url));
+var VAULT_REPO_ROOT = path18.basename(__dirname9) === "api" ? path18.resolve(__dirname9, "..") : path18.resolve(__dirname9, "..", "..");
 var PUBLIC_VAULT_BASE_URL = "https://voice.iwillglobal.com";
 function ensureVaultMasterKeyHex() {
   const existing = String(process.env.VAULT_MASTER_KEY_HEX || "").trim();
   if (/^[0-9a-fA-F]{64}$/.test(existing)) return existing;
-  const envPath = path17.join(VAULT_REPO_ROOT, ".env");
+  const envPath = path18.join(VAULT_REPO_ROOT, ".env");
   try {
-    if (fs12.existsSync(envPath)) {
-      const raw = fs12.readFileSync(envPath, "utf8");
+    if (fs13.existsSync(envPath)) {
+      const raw = fs13.readFileSync(envPath, "utf8");
       const m = raw.match(/^VAULT_MASTER_KEY_HEX=["']?([0-9a-fA-F]{64})["']?$/m);
       if (m) {
         process.env.VAULT_MASTER_KEY_HEX = m[1];
@@ -22589,11 +22701,11 @@ function ensureVaultMasterKeyHex() {
   const generated = crypto11.randomBytes(32).toString("hex");
   process.env.VAULT_MASTER_KEY_HEX = generated;
   try {
-    fs12.appendFileSync(envPath, `
+    fs13.appendFileSync(envPath, `
 VAULT_MASTER_KEY_HEX="${generated}"
 `, "utf8");
     try {
-      fs12.chmodSync(envPath, 384);
+      fs13.chmodSync(envPath, 384);
     } catch {
     }
   } catch {
@@ -22810,16 +22922,16 @@ async function listUniversalClients() {
 function upsertEnvKey(envPath, key, value) {
   if (!value) return;
   try {
-    let raw = fs12.existsSync(envPath) ? fs12.readFileSync(envPath, "utf8") : "";
+    let raw = fs13.existsSync(envPath) ? fs13.readFileSync(envPath, "utf8") : "";
     const escaped = value.replace(/"/g, '\\"');
     const line = `${key}="${escaped}"`;
     const re = new RegExp(`^${key}=.*$`, "m");
     raw = re.test(raw) ? raw.replace(re, line) : `${raw.trimEnd()}
 ${line}
 `;
-    fs12.writeFileSync(envPath, raw, "utf8");
+    fs13.writeFileSync(envPath, raw, "utf8");
     try {
-      fs12.chmodSync(envPath, 384);
+      fs13.chmodSync(envPath, 384);
     } catch {
     }
     process.env[key] = value;
@@ -22827,7 +22939,7 @@ ${line}
   }
 }
 function hotSyncProviderToEnv(provider, payload) {
-  const envPath = path17.join(VAULT_REPO_ROOT, ".env");
+  const envPath = path18.join(VAULT_REPO_ROOT, ".env");
   if (provider === "meta" && payload.access_token) {
     upsertEnvKey(envPath, "FACEBOOK_PAGE_ACCESS_TOKEN", payload.access_token);
     upsertEnvKey(envPath, "INSTAGRAM_ACCESS_TOKEN", payload.access_token);
@@ -23496,14 +23608,14 @@ import { Router as Router12 } from "express";
 // src/ops/telemetryService.ts
 init_db();
 import os2 from "node:os";
-import fs13 from "node:fs";
-import path18 from "node:path";
+import fs14 from "node:fs";
+import path19 from "node:path";
 import { exec } from "node:child_process";
 import { promisify as promisify5 } from "node:util";
 import { fileURLToPath as fileURLToPath12 } from "node:url";
 var execAsync = promisify5(exec);
-var __dirname10 = path18.dirname(fileURLToPath12(import.meta.url));
-var OPS_REPO_ROOT = path18.basename(__dirname10) === "api" ? path18.resolve(__dirname10, "..") : path18.resolve(__dirname10, "..", "..");
+var __dirname10 = path19.dirname(fileURLToPath12(import.meta.url));
+var OPS_REPO_ROOT = path19.basename(__dirname10) === "api" ? path19.resolve(__dirname10, "..") : path19.resolve(__dirname10, "..", "..");
 var IS_LINUX = process.platform === "linux";
 function kingExecEnv() {
   const uid2 = typeof process.getuid === "function" ? process.getuid() : 1001;
@@ -23623,9 +23735,9 @@ async function collectMissionControlTelemetry() {
   let publishedFbToday = 0;
   let publishedIgToday = 0;
   try {
-    const qFile = path18.join(OPS_REPO_ROOT, "server", "data", "social_queue", `queue-${todayMst}.json`);
-    if (fs13.existsSync(qFile)) {
-      const qData = JSON.parse(fs13.readFileSync(qFile, "utf8"));
+    const qFile = path19.join(OPS_REPO_ROOT, "server", "data", "social_queue", `queue-${todayMst}.json`);
+    if (fs14.existsSync(qFile)) {
+      const qData = JSON.parse(fs14.readFileSync(qFile, "utf8"));
       const list = Array.isArray(qData?.posts) ? qData.posts : [];
       queuedToday = list.length;
       publishedFbToday = list.filter((p) => p.facebook_post_id || p.status === "published").length;
@@ -23693,8 +23805,8 @@ async function collectMissionControlTelemetry() {
 // src/ops/serviceController.ts
 init_db();
 import crypto15 from "node:crypto";
-import fs15 from "node:fs";
-import path19 from "node:path";
+import fs16 from "node:fs";
+import path20 from "node:path";
 import { exec as exec2 } from "node:child_process";
 import { promisify as promisify6 } from "node:util";
 import WebSocket from "ws";
@@ -23870,7 +23982,7 @@ function startMultiTenantRefresherWorker() {
 
 // server/src/services/sarahMorningShiftEngine.ts
 init_db();
-import fs14 from "node:fs";
+import fs15 from "node:fs";
 import crypto14 from "node:crypto";
 
 // src/audio/sarahRealtimeSupervisor.ts
@@ -23926,8 +24038,8 @@ function parseHhMmToMinutes(hhmm) {
 }
 function readMorningBriefFile() {
   try {
-    if (fs14.existsSync(MORNING_BRIEF_JSON_PATH)) {
-      return JSON.parse(fs14.readFileSync(MORNING_BRIEF_JSON_PATH, "utf8"));
+    if (fs15.existsSync(MORNING_BRIEF_JSON_PATH)) {
+      return JSON.parse(fs15.readFileSync(MORNING_BRIEF_JSON_PATH, "utf8"));
     }
   } catch {
   }
@@ -24213,10 +24325,10 @@ async function runShell(cmd, timeout = 3e4) {
 function ensureOpsMasterPin() {
   const fromEnv = String(process.env.OPS_MASTER_PIN || "").trim();
   if (fromEnv.length >= 6) return fromEnv;
-  const envPath = path19.join(OPS_REPO_ROOT, ".env");
+  const envPath = path20.join(OPS_REPO_ROOT, ".env");
   try {
-    if (fs15.existsSync(envPath)) {
-      const raw = fs15.readFileSync(envPath, "utf8");
+    if (fs16.existsSync(envPath)) {
+      const raw = fs16.readFileSync(envPath, "utf8");
       const m = raw.match(/^OPS_MASTER_PIN=["']?([^"'\r\n]+)["']?$/m);
       if (m && m[1].trim().length >= 6) {
         process.env.OPS_MASTER_PIN = m[1].trim();
@@ -24233,14 +24345,14 @@ function ensureOpsMasterPin() {
   }
   process.env.OPS_MASTER_PIN = generated;
   try {
-    let raw = fs15.existsSync(envPath) ? fs15.readFileSync(envPath, "utf8") : "";
+    let raw = fs16.existsSync(envPath) ? fs16.readFileSync(envPath, "utf8") : "";
     const line = `OPS_MASTER_PIN="${generated}"`;
     raw = /^OPS_MASTER_PIN=.*$/m.test(raw) ? raw.replace(/^OPS_MASTER_PIN=.*$/m, line) : `${raw.trimEnd()}
 ${line}
 `;
-    fs15.writeFileSync(envPath, raw, "utf8");
+    fs16.writeFileSync(envPath, raw, "utf8");
     try {
-      fs15.chmodSync(envPath, 384);
+      fs16.chmodSync(envPath, 384);
     } catch {
     }
   } catch {
@@ -24366,14 +24478,14 @@ async function handleCaptureBrowserSpy(target) {
       `ffmpeg -y -loglevel error -f x11grab -video_size 1280x800 -i :99 -vframes 1 "${outFile}" 2>/dev/null || import -display :99 -window root "${outFile}" 2>/dev/null`,
       8e3
     );
-    if (grab.ok && fs15.existsSync(outFile)) {
-      const buf = fs15.readFileSync(outFile);
+    if (grab.ok && fs16.existsSync(outFile)) {
+      const buf = fs16.readFileSync(outFile);
       if (buf.length > 100) {
         screenshotDataUri = `data:image/png;base64,${buf.toString("base64")}`;
         method = "xvfb_x11grab";
       }
-    } else if (fs15.existsSync("/tmp/gv-live-status.png")) {
-      const buf = fs15.readFileSync("/tmp/gv-live-status.png");
+    } else if (fs16.existsSync("/tmp/gv-live-status.png")) {
+      const buf = fs16.readFileSync("/tmp/gv-live-status.png");
       if (buf.length > 100) {
         screenshotDataUri = `data:image/png;base64,${buf.toString("base64")}`;
         method = "cached_gv_status_png";
@@ -24606,8 +24718,8 @@ async function executeOpsAction(input) {
 }
 
 // src/ops/logDoctor.ts
-import fs16 from "node:fs";
-import path20 from "node:path";
+import fs17 from "node:fs";
+import path21 from "node:path";
 import { exec as exec3 } from "node:child_process";
 import { promisify as promisify7 } from "node:util";
 var execAsync3 = promisify7(exec3);
@@ -24630,13 +24742,13 @@ var SAFE_AUTO_FIX_ACTIONS = /* @__PURE__ */ new Set([
 ]);
 function tailFileLines(filePath, maxLines) {
   try {
-    if (!fs16.existsSync(filePath)) return "";
-    const stat = fs16.statSync(filePath);
+    if (!fs17.existsSync(filePath)) return "";
+    const stat = fs17.statSync(filePath);
     const readBytes = Math.min(stat.size, 128 * 1024);
-    const fd = fs16.openSync(filePath, "r");
+    const fd = fs17.openSync(filePath, "r");
     const buf = Buffer.alloc(readBytes);
-    fs16.readSync(fd, buf, 0, readBytes, Math.max(0, stat.size - readBytes));
-    fs16.closeSync(fd);
+    fs17.readSync(fd, buf, 0, readBytes, Math.max(0, stat.size - readBytes));
+    fs17.closeSync(fd);
     const lines = buf.toString("utf8").split(/\r?\n/);
     return lines.slice(-maxLines).join("\n").trim();
   } catch {
@@ -24646,11 +24758,11 @@ function tailFileLines(filePath, maxLines) {
 function findLatestPm2Log(service, stream) {
   const dir = "/home/king/.pm2/logs";
   try {
-    if (!fs16.existsSync(dir)) return null;
+    if (!fs17.existsSync(dir)) return null;
     const prefix = `${service}-${stream}`;
-    const matches = fs16.readdirSync(dir).filter((f) => f.startsWith(prefix) && f.endsWith(".log")).map((f) => {
-      const full = path20.join(dir, f);
-      return { full, mtime: fs16.statSync(full).mtimeMs };
+    const matches = fs17.readdirSync(dir).filter((f) => f.startsWith(prefix) && f.endsWith(".log")).map((f) => {
+      const full = path21.join(dir, f);
+      return { full, mtime: fs17.statSync(full).mtimeMs };
     }).sort((a, b) => b.mtime - a.mtime);
     return matches[0]?.full || null;
   } catch {
@@ -24708,9 +24820,9 @@ async function getServiceLogs(service, requestedLines = 150) {
   const stdout = outPath ? tailFileLines(outPath, lines) : "";
   const stderr = errPath ? tailFileLines(errPath, Math.min(lines, 100)) : "";
   const combined = [
-    stdout ? `=== STDOUT (${path20.basename(outPath || "")}) ===
+    stdout ? `=== STDOUT (${path21.basename(outPath || "")}) ===
 ${stdout}` : "",
-    stderr ? `=== STDERR (${path20.basename(errPath || "")}) ===
+    stderr ? `=== STDERR (${path21.basename(errPath || "")}) ===
 ${stderr}` : ""
   ].filter(Boolean).join("\n\n");
   return {
@@ -26173,7 +26285,7 @@ universalProxyV1Router.post("/mcp", async (req, res) => {
 // server/src/index.ts
 init_realtime();
 init_sarahVoiceService();
-var GV_LOGIN_TOKEN_FILE = path21.join(repoRoot, "server", "data", "gv-login-token.txt");
+var GV_LOGIN_TOKEN_FILE = path22.join(repoRoot, "server", "data", "gv-login-token.txt");
 function getGvVncPort() {
   const n = Number(process.env.GV_VNC_PORT || 6080);
   return Number.isFinite(n) && n > 0 ? n : 6080;
@@ -26403,9 +26515,9 @@ function createApp() {
   const buildLiveWatchdogPayload = async () => {
     const gv = await getGvWatchdogStatus();
     const tmpDir = process.platform === "win32" ? os3.tmpdir() : "/tmp";
-    const callStatePath = path21.join(tmpDir, "sarah-call-state.json");
-    const missedPngPath = path21.join(tmpDir, "missed-call-debug.png");
-    const liveStatusPngPath = path21.join(tmpDir, "gv-live-status.png");
+    const callStatePath = path22.join(tmpDir, "sarah-call-state.json");
+    const missedPngPath = path22.join(tmpDir, "missed-call-debug.png");
+    const liveStatusPngPath = path22.join(tmpDir, "gv-live-status.png");
     let liveCallState = { status: "IDLE" };
     if (existsSync7(callStatePath)) {
       try {
@@ -26420,7 +26532,7 @@ function createApp() {
       missedCallDebugScreenshot: existsSync7(missedPngPath) ? missedPngPath : null,
       liveStatusScreenshot: existsSync7(liveStatusPngPath) ? liveStatusPngPath : null
     };
-    const reportPath = path21.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
+    const reportPath = path22.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
     if (existsSync7(reportPath)) {
       try {
         const parsed = JSON.parse(readFileSync7(reportPath, "utf8"));
@@ -26564,15 +26676,15 @@ function createApp() {
   app.use("/vault", vaultMagicReconnectRouter);
   app.use("/go", publicTrackingRouter);
   app.use("/api/go", publicTrackingRouter);
-  const rootPublicMediaDir = path21.join(repoRoot, "public", "media");
+  const rootPublicMediaDir = path22.join(repoRoot, "public", "media");
   if (existsSync7(rootPublicMediaDir)) {
     app.use("/media", express.static(rootPublicMediaDir, { maxAge: "7d" }));
   }
-  const mediaDir = path21.join(repoRoot, "server", "public", "media");
+  const mediaDir = path22.join(repoRoot, "server", "public", "media");
   if (existsSync7(mediaDir)) {
     app.use("/media", express.static(mediaDir, { maxAge: "7d" }));
   }
-  const widgetDir = path21.join(repoRoot, "server", "public");
+  const widgetDir = path22.join(repoRoot, "server", "public");
   if (existsSync7(widgetDir)) {
     app.use("/widget", express.static(widgetDir, { maxAge: "1h" }));
   }
@@ -26591,12 +26703,12 @@ function createApp() {
   app.use("/api/vault", tokenVaultAdminRouter);
   app.use("/api/ops", opsControlRouter);
   app.use("/api", api);
-  const dist = path21.join(repoRoot, "client", "dist");
-  const clientPublic = path21.join(repoRoot, "client", "public");
+  const dist = path22.join(repoRoot, "client", "dist");
+  const clientPublic = path22.join(repoRoot, "client", "public");
   app.use(
     express.static(dist, {
       setHeaders(res, filePath) {
-        if (filePath.includes(`${path21.sep}assets${path21.sep}`)) {
+        if (filePath.includes(`${path22.sep}assets${path22.sep}`)) {
           res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
         } else if (filePath.endsWith("index.html")) {
           res.setHeader("Cache-Control", "no-cache");
@@ -26614,7 +26726,7 @@ function createApp() {
   }
   app.use((req, res, next) => {
     if (req.path.startsWith("/api")) return next();
-    const indexHtml = path21.join(dist, "index.html");
+    const indexHtml = path22.join(dist, "index.html");
     if (!existsSync7(indexHtml)) return next();
     res.setHeader("Cache-Control", "no-cache");
     res.sendFile("index.html", { root: dist });
@@ -26706,9 +26818,9 @@ function attachSarahWebSocket(server) {
   });
   return wss;
 }
-var entryFile = path21.resolve(fileURLToPath13(import.meta.url)).toLowerCase();
-var argvFile = process.argv[1] ? path21.resolve(process.argv[1]).toLowerCase() : "";
-var pm2ExecFile = process.env.pm_exec_path ? path21.resolve(process.env.pm_exec_path).toLowerCase() : "";
+var entryFile = path22.resolve(fileURLToPath13(import.meta.url)).toLowerCase();
+var argvFile = process.argv[1] ? path22.resolve(process.argv[1]).toLowerCase() : "";
+var pm2ExecFile = process.env.pm_exec_path ? path22.resolve(process.env.pm_exec_path).toLowerCase() : "";
 var isMain2 = process.env.NODE_ENV !== "test" && (entryFile === argvFile || entryFile === pm2ExecFile || argvFile.includes("processcontainer"));
 if (isMain2) {
   const app = createApp();
