@@ -298,7 +298,10 @@ function walkImagesRecursive(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-export async function backfillExistingMediaDirectory(mediaRootDir: string): Promise<{
+export async function backfillExistingMediaDirectory(
+  mediaRootDir: string,
+  maxNewInserts = 50
+): Promise<{
   scanned: number;
   inserted: number;
   skippedExisting: number;
@@ -309,6 +312,7 @@ export async function backfillExistingMediaDirectory(mediaRootDir: string): Prom
   let skippedExisting = 0;
 
   for (const filePath of files) {
+    if (inserted >= maxNewInserts) break;
     try {
       const buf = fs.readFileSync(filePath);
       if (buf.length < 200) continue;

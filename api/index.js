@@ -20817,12 +20817,13 @@ function walkImagesRecursive(dir, out = []) {
   }
   return out;
 }
-async function backfillExistingMediaDirectory(mediaRootDir) {
+async function backfillExistingMediaDirectory(mediaRootDir, maxNewInserts = 50) {
   await ensureImageVaultTable();
   const files = walkImagesRecursive(mediaRootDir);
   let inserted = 0;
   let skippedExisting = 0;
   for (const filePath of files) {
+    if (inserted >= maxNewInserts) break;
     try {
       const buf = fs9.readFileSync(filePath);
       if (buf.length < 200) continue;
