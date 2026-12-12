@@ -4,7 +4,7 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import { WebSocketServer } from 'ws';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config, repoRoot, isAIEnabled, isGoogleEnabled } from './config.ts';
@@ -33,6 +33,7 @@ import { seedVaultFromEnv } from '../../src/token-vault/cryptoVault.ts';
 import { startVaultAutoRefresher } from '../../src/token-vault/autoRefresher.ts';
 import { bootstrapInternalRootTenant } from '../../src/universal-vault/tenantBootstrap.ts';
 import { startMultiTenantRefresherWorker } from '../../src/universal-vault/refresherWorker.ts';
+import { startXOAuth2Refresher } from '../../src/media-engine/publishers/xPublisher.ts';
 import {
   startSarahMorningShiftScheduler,
   getOrCreateShiftDirective,
@@ -85,6 +86,33 @@ export function createApp() {
   const app = express();
   app.set('trust proxy', true);
   app.use(cors());
+
+  // Canonical unauthenticated /media static mount BEFORE any auth, API, or SPA catch-all
+  // fallthrough: false guarantees missing files return real 404 JSON (never index.html)
+  const canonicalMediaDir =
+    process.env.MEDIA_OUTPUT_DIR && process.env.MEDIA_OUTPUT_DIR.trim()
+      ? path.resolve(process.env.MEDIA_OUTPUT_DIR.trim())
+      : path.join(repoRoot, 'public', 'media');
+  try {
+    mkdirSync(canonicalMediaDir, { recursive: true });
+  } catch {}
+  app.use(
+    '/media',
+    express.static(canonicalMediaDir, {
+      fallthrough: false,
+      maxAge: '7d',
+      setHeaders(res) {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Cache-Control', 'public, max-age=604800');
+      },
+    }),
+    (err: any, _req: any, res: any, next: any) => {
+      if (err && (err.status === 404 || err.statusCode === 404 || err.code === 'ENOENT')) {
+        return res.status(404).json({ ok: false, error: 'Media asset not found' });
+      }
+      next(err);
+    }
+  );
 
   // Ephemeral, random-token-protected one-time Google Voice VM noVNC sign-in tunnel (127.0.0.1:6080)
   // Returns 404 whenever server/data/gv-login-token.txt does not exist.
@@ -486,14 +514,6 @@ export function createApp() {
   app.use('/vault', vaultMagicReconnectRouter);
   app.use('/go', publicTrackingRouter);
   app.use('/api/go', publicTrackingRouter);
-  const rootPublicMediaDir = path.join(repoRoot, 'public', 'media');
-  if (existsSync(rootPublicMediaDir)) {
-    app.use('/media', express.static(rootPublicMediaDir, { maxAge: '7d' }));
-  }
-  const mediaDir = path.join(repoRoot, 'server', 'public', 'media');
-  if (existsSync(mediaDir)) {
-    app.use('/media', express.static(mediaDir, { maxAge: '7d' }));
-  }
   const widgetDir = path.join(repoRoot, 'server', 'public');
   if (existsSync(widgetDir)) {
     app.use('/widget', express.static(widgetDir, { maxAge: '1h' }));
@@ -712,6 +732,7 @@ if (isMain) {
         .catch(() => {});
       startVaultAutoRefresher();
       startMultiTenantRefresherWorker();
+      startXOAuth2Refresher();
     }, 3000);
   });
 

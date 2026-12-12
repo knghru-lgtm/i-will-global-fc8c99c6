@@ -147,6 +147,19 @@ export const OverlordDrawer: React.FC<{
   const [logs, setLogs] = useState<string>('');
   const [showLogs, setShowLogs] = useState(false);
   const [auditReport, setAuditReport] = useState<any>(null);
+  const [testCallPhone, setTestCallPhone] = useState<string>('+16024569681');
+  const [xInfo, setXInfo] = useState<any>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    fetch('/api/overlord/x-status', { headers: getAuthHeaders() })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.kingOwnerPhone) setTestCallPhone(d.kingOwnerPhone);
+        if (d?.x) setXInfo(d.x);
+      })
+      .catch(() => {});
+  }, [isOpen]);
 
   const loadLogs = useCallback(async () => {
     setBusy('logs');
@@ -365,6 +378,105 @@ export const OverlordDrawer: React.FC<{
               <div style={{ fontSize: '0.69rem', color: '#94a3b8', marginTop: '0.15rem' }}>{p.sub}</div>
             </div>
           ))}
+        </div>
+
+        {/* CALL ME NOW (SARAH TEST) — LIVE 48kHz VINDEMIATRIX OUTBOUND AUDIO TEST */}
+        <div
+          style={{
+            background: 'linear-gradient(135deg, #064e3b 0%, #0f172a 100%)',
+            border: '1.5px solid #34d399',
+            borderRadius: '12px',
+            padding: '0.7rem',
+            marginBottom: '0.85rem',
+          }}
+        >
+          <div style={{ fontSize: '0.74rem', fontWeight: 900, color: '#6ee7b7', marginBottom: '0.4rem' }}>
+            📞 CALL ME NOW (SARAH 480-331-9455 AUDIO TEST)
+          </div>
+          <div style={{ display: 'flex', gap: '0.45rem' }}>
+            <input
+              type="tel"
+              value={testCallPhone}
+              onChange={(e) => setTestCallPhone(e.target.value)}
+              placeholder="+16024569681"
+              style={{
+                flex: 1,
+                background: '#020617',
+                border: '1px solid #1e293b',
+                color: '#fff',
+                borderRadius: '8px',
+                padding: '0.45rem 0.6rem',
+                fontSize: '0.8rem',
+                fontWeight: 700,
+              }}
+            />
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => runCmd('testcall', '/test-call-king', { phone: testCallPhone })}
+              style={btnStyle('linear-gradient(135deg, #10b981, #059669)')}
+            >
+              {busy === 'testcall' ? 'Dialing...' : '🎙️ Call Me Now'}
+            </button>
+          </div>
+        </div>
+
+        {/* X (@iwillglobal_) STATUS & 1-TAP MULTI-PLATFORM PUBLISH */}
+        <div
+          style={{
+            background: '#020617',
+            border: '1px solid #1e293b',
+            borderRadius: '12px',
+            padding: '0.7rem',
+            marginBottom: '0.85rem',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
+            <span style={{ fontSize: '0.76rem', fontWeight: 900, color: '#f8fafc' }}>
+              𝕏 X ({xInfo?.handle || '@iwillglobal_'})
+            </span>
+            <span
+              style={{
+                fontSize: '0.68rem',
+                fontWeight: 800,
+                color: xInfo?.connected ? '#34d399' : '#f59e0b',
+              }}
+            >
+              ● {xInfo?.connected ? `CONNECTED · ${xInfo.postsToday ?? 0}/${xInfo.dailyTarget ?? 5} TODAY` : 'CONFIGURING'}
+            </span>
+          </div>
+          <div style={{ fontSize: '0.69rem', color: '#94a3b8', marginBottom: '0.5rem' }}>
+            Next OAuth2 Rotation: {xInfo?.nextRefreshInMin ?? 90} min · 5x/day MST (07:30, 10:30, 13:30, 16:30, 19:30)
+          </div>
+          <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => runCmd('puball', '/publish-all-now')}
+              style={{ ...btnStyle('linear-gradient(135deg, #2563eb, #7c3aed)'), flex: 1 }}
+            >
+              {busy === 'puball' ? 'Publishing X + FB + IG...' : '🚀 Publish to X + FB + IG Now'}
+            </button>
+            {xInfo?.mediaWriteUpgradeNeeded && (
+              <a
+                href={xInfo.reconnectUrl || '/api/v1/vault/oauth/x/start'}
+                style={{ ...btnStyle('#b45309'), textDecoration: 'none' }}
+              >
+                🔑 Upgrade media.write
+              </a>
+            )}
+          </div>
+          {Array.isArray(xInfo?.recentPosts) && xInfo.recentPosts.length > 0 && (
+            <div style={{ marginTop: '0.45rem', fontSize: '0.7rem' }}>
+              {xInfo.recentPosts.slice(0, 3).map((p: any) => (
+                <div key={p.id} style={{ padding: '0.2rem 0' }}>
+                  <a href={p.permalink} target="_blank" rel="noreferrer" style={{ color: '#38bdf8' }}>
+                    {p.permalink}
+                  </a>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* One-Tap Overlord Command Buttons */}

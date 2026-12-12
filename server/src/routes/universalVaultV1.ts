@@ -33,12 +33,40 @@ import {
   completeTenantOAuthCallback,
 } from '../../../src/universal-vault/connectors.ts';
 import {
+  createXOAuthPkceStartUrl,
+  handleXOAuthPkceCallback,
+} from '../../../src/media-engine/publishers/xPublisher.ts';
+import {
   executeUniversalProxy,
   handleUniversalMcpRequest,
 } from '../../../src/universal-vault/proxyGateway.ts';
 import { runMultiTenantRefreshCycle } from '../../../src/universal-vault/refresherWorker.ts';
 
 export const universalVaultV1Router = Router();
+
+// X.com (@iwillglobal_) 1-Click PKCE OAuth 2.0 Start & Callback
+universalVaultV1Router.get('/oauth/x/start', async (_req: Request, res: Response) => {
+  try {
+    const authUrl = await createXOAuthPkceStartUrl();
+    return res.redirect(302, authUrl);
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+
+universalVaultV1Router.get('/oauth/x/callback', async (req: Request, res: Response) => {
+  try {
+    const code = String(req.query.code || '');
+    const state = String(req.query.state || '');
+    const result = await handleXOAuthPkceCallback(code, state);
+    if (!result.ok) {
+      return res.status(400).send(`<h3>X OAuth Error: ${result.error}</h3>`);
+    }
+    return res.redirect(302, '/ops?x_connected=1');
+  } catch (err: any) {
+    return res.status(500).send(`<h3>X OAuth Callback Failed: ${err?.message || err}</h3>`);
+  }
+});
 export const universalProxyV1Router = Router();
 export const vaultMagicReconnectRouter = Router();
 

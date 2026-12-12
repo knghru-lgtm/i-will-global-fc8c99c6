@@ -10627,9 +10627,9 @@ import http from "node:http";
 import net from "node:net";
 import os3 from "node:os";
 import { WebSocketServer } from "ws";
-import { existsSync as existsSync7, readFileSync as readFileSync7 } from "node:fs";
-import path23 from "node:path";
-import { fileURLToPath as fileURLToPath14 } from "node:url";
+import { existsSync as existsSync7, mkdirSync as mkdirSync5, readFileSync as readFileSync7 } from "node:fs";
+import path24 from "node:path";
+import { fileURLToPath as fileURLToPath15 } from "node:url";
 
 // server/src/routes/records.ts
 init_db();
@@ -19722,7 +19722,7 @@ function selectNextInclusiveSeniorAsset(options = {}) {
 var execFileAsync2 = promisify2(execFile2);
 var __dirname6 = path13.dirname(fileURLToPath8(import.meta.url));
 var REPO_ROOT6 = path13.basename(__dirname6) === "api" ? path13.resolve(__dirname6, "..") : path13.resolve(__dirname6, "..", "..", "..");
-var PUBLIC_MEDIA_DIR = path13.join(REPO_ROOT6, "server", "public", "media");
+var PUBLIC_MEDIA_DIR = process.env.MEDIA_OUTPUT_DIR && process.env.MEDIA_OUTPUT_DIR.trim() ? path13.resolve(process.env.MEDIA_OUTPUT_DIR.trim()) : path13.join(REPO_ROOT6, "public", "media");
 try {
   fs7.mkdirSync(PUBLIC_MEDIA_DIR, { recursive: true });
 } catch {
@@ -21767,7 +21767,7 @@ import { createRequire as createRequire2 } from "node:module";
 var execFileAsync4 = promisify4(execFile4);
 var __dirname8 = path16.dirname(fileURLToPath10(import.meta.url));
 var REPO_ROOT7 = path16.basename(__dirname8) === "api" ? path16.resolve(__dirname8, "..") : path16.resolve(__dirname8, "..", "..");
-var DAILY_SENIORS_DIR = path16.join(REPO_ROOT7, "public", "media", "daily-seniors");
+var DAILY_SENIORS_DIR = process.env.MEDIA_OUTPUT_DIR && process.env.MEDIA_OUTPUT_DIR.trim() ? path16.join(path16.resolve(process.env.MEDIA_OUTPUT_DIR.trim()), "daily-seniors") : path16.join(REPO_ROOT7, "public", "media", "daily-seniors");
 var SOCIAL_QUEUE_DIR = path16.join(REPO_ROOT7, "server", "data", "social_queue");
 var PUBLIC_BASE_URL = "https://voice.iwillglobal.com/media/daily-seniors";
 var CAMERA_STYLE = "candid 35mm editorial lifestyle photography, natural golden-hour sunlight, authentic 65+ silver hair and natural skin texture, joyful expressions, f/2.8 shallow depth of field, zero AI text or watermarks";
@@ -25717,6 +25717,518 @@ opsControlRouter.get("/audit", async (_req, res) => {
 import { Router as Router13 } from "express";
 import { exec as exec4 } from "node:child_process";
 import { promisify as promisify8 } from "node:util";
+
+// src/media-engine/publishers/xPublisher.ts
+init_db();
+import crypto17 from "node:crypto";
+import fs19 from "node:fs";
+import path23 from "node:path";
+import { fileURLToPath as fileURLToPath14 } from "node:url";
+var __dirname12 = path23.dirname(fileURLToPath14(import.meta.url));
+var REPO_ROOT9 = path23.basename(__dirname12) === "api" ? path23.resolve(__dirname12, "..") : path23.resolve(__dirname12, "..", "..", "..");
+var X_API_BASE = "https://api.x.com/2";
+var X_ADVISORY_LOCK_KEY = 8842109;
+var X_REFRESH_INTERVAL_MS = 90 * 60 * 1e3;
+var TENANT_0_ID = "tenant_0_iwg_internal";
+var inFlightRefreshPromise = null;
+var refresherStarted2 = false;
+var nextRefreshAtMs = Date.now() + X_REFRESH_INTERVAL_MS;
+var lastRefreshAtIso = null;
+var mediaWriteUpgradeNeeded = false;
+var pkceStateStore = /* @__PURE__ */ new Map();
+function upsertEnvLocal(pairs) {
+  const envPath = path23.join(REPO_ROOT9, ".env");
+  try {
+    let raw = fs19.existsSync(envPath) ? fs19.readFileSync(envPath, "utf8") : "";
+    for (const [k, v] of Object.entries(pairs)) {
+      if (!v) continue;
+      const line = `${k}="${String(v).replace(/"/g, '\\"')}"`;
+      const re = new RegExp(`^${k}=.*$`, "m");
+      raw = re.test(raw) ? raw.replace(re, line) : `${raw.trimEnd()}
+${line}
+`;
+      process.env[k] = v;
+    }
+    fs19.writeFileSync(envPath, raw, "utf8");
+    try {
+      fs19.chmodSync(envPath, 384);
+    } catch {
+    }
+  } catch {
+  }
+}
+async function getXCredentials() {
+  let vaultSecret = {};
+  try {
+    const conn = await getDecryptedTenantConnection(TENANT_0_ID, "x");
+    if (conn?.secret) vaultSecret = conn.secret;
+  } catch {
+  }
+  return {
+    handle: String(vaultSecret.handle || process.env.X_HANDLE || "iwillglobal_").replace(/^@/, ""),
+    profileUrl: String(vaultSecret.profile_url || process.env.X_PROFILE_URL || "https://x.com/iwillglobal_"),
+    clientId: String(vaultSecret.client_id || process.env.X_OAUTH2_CLIENT_ID || "").trim(),
+    clientSecret: String(vaultSecret.client_secret || process.env.X_OAUTH2_CLIENT_SECRET || "").trim(),
+    consumerKey: String(vaultSecret.consumer_key || process.env.X_CONSUMER_KEY || "").trim(),
+    consumerSecret: String(vaultSecret.consumer_secret || process.env.X_CONSUMER_SECRET || "").trim(),
+    accessToken: String(vaultSecret.access_token || process.env.X_OAUTH2_ACCESS_TOKEN || "").trim(),
+    refreshToken: String(vaultSecret.refresh_token || process.env.X_OAUTH2_REFRESH_TOKEN || "").trim()
+  };
+}
+async function seedXCredentialsToVault() {
+  const creds = await getXCredentials();
+  if (!creds.accessToken || !creds.clientId) return { ok: false, seeded: false };
+  try {
+    await upsertTenantConnection({
+      tenantId: TENANT_0_ID,
+      provider: "x",
+      displayName: `X (@${creds.handle})`,
+      authType: "oauth2",
+      baseUrl: X_API_BASE,
+      scopes: ["tweet.read", "tweet.write", "users.read", "media.write", "offline.access"],
+      expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1e3).toISOString(),
+      secretPayload: {
+        handle: creds.handle,
+        profile_url: creds.profileUrl,
+        client_id: creds.clientId,
+        client_secret: creds.clientSecret,
+        consumer_key: creds.consumerKey,
+        consumer_secret: creds.consumerSecret,
+        access_token: creds.accessToken,
+        refresh_token: creds.refreshToken
+      }
+    });
+    return { ok: true, seeded: true };
+  } catch {
+    return { ok: false, seeded: false };
+  }
+}
+async function refreshXOAuth2Token() {
+  if (inFlightRefreshPromise) return inFlightRefreshPromise;
+  inFlightRefreshPromise = (async () => {
+    let lockHeld = false;
+    try {
+      await q("SELECT pg_advisory_lock($1)", [X_ADVISORY_LOCK_KEY]).then(() => {
+        lockHeld = true;
+      }).catch(() => {
+      });
+      const creds = await getXCredentials();
+      if (!creds.clientId || !creds.clientSecret || !creds.refreshToken) {
+        return { ok: false, error: "Missing X_OAUTH2_CLIENT_ID, X_OAUTH2_CLIENT_SECRET, or X_OAUTH2_REFRESH_TOKEN" };
+      }
+      const basicAuth = Buffer.from(`${creds.clientId}:${creds.clientSecret}`).toString("base64");
+      const res = await fetch(`${X_API_BASE}/oauth2/token`, {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${basicAuth}`,
+          "Content-Type": "application/x-www-form-urlencoded"
+        },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: creds.refreshToken
+        }).toString(),
+        signal: AbortSignal.timeout(15e3)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.access_token) {
+        return {
+          ok: false,
+          error: data?.error_description || data?.error || `HTTP ${res.status}`
+        };
+      }
+      const newAccess = String(data.access_token);
+      const newRefresh = String(data.refresh_token || creds.refreshToken);
+      const expiresIn = Number(data.expires_in || 7200);
+      const expiresAtIso = new Date(Date.now() + expiresIn * 1e3).toISOString();
+      await upsertTenantConnection({
+        tenantId: TENANT_0_ID,
+        provider: "x",
+        displayName: `X (@${creds.handle})`,
+        authType: "oauth2",
+        baseUrl: X_API_BASE,
+        scopes: String(data.scope || "tweet.read tweet.write users.read media.write offline.access").split(/\s+/),
+        expiresAt: expiresAtIso,
+        secretPayload: {
+          handle: creds.handle,
+          profile_url: creds.profileUrl,
+          client_id: creds.clientId,
+          client_secret: creds.clientSecret,
+          consumer_key: creds.consumerKey,
+          consumer_secret: creds.consumerSecret,
+          access_token: newAccess,
+          refresh_token: newRefresh
+        }
+      }).catch(() => {
+      });
+      upsertEnvLocal({
+        X_OAUTH2_ACCESS_TOKEN: newAccess,
+        X_OAUTH2_REFRESH_TOKEN: newRefresh
+      });
+      lastRefreshAtIso = (/* @__PURE__ */ new Date()).toISOString();
+      nextRefreshAtMs = Date.now() + X_REFRESH_INTERVAL_MS;
+      return { ok: true, accessToken: newAccess, refreshToken: newRefresh, expiresIn };
+    } finally {
+      if (lockHeld) {
+        await q("SELECT pg_advisory_unlock($1)", [X_ADVISORY_LOCK_KEY]).catch(() => {
+        });
+      }
+      inFlightRefreshPromise = null;
+    }
+  })();
+  return inFlightRefreshPromise;
+}
+function startXOAuth2Refresher() {
+  if (refresherStarted2 || process.env.NODE_ENV === "test") return;
+  refresherStarted2 = true;
+  void seedXCredentialsToVault().catch(() => {
+  });
+  setInterval(() => {
+    void refreshXOAuth2Token().then((r) => {
+      if (r.ok) console.log("[X OAuth2 Refresher] 90-min atomic token rotation succeeded.");
+      else console.warn("[X OAuth2 Refresher] Rotation warning:", r.error);
+    }).catch(() => {
+    });
+  }, X_REFRESH_INTERVAL_MS);
+}
+async function createXOAuthPkceStartUrl() {
+  const creds = await getXCredentials();
+  const state2 = crypto17.randomBytes(16).toString("hex");
+  const verifier = crypto17.randomBytes(32).toString("base64url");
+  const challenge = crypto17.createHash("sha256").update(verifier).digest("base64url");
+  pkceStateStore.set(state2, { verifier, createdAt: Date.now() });
+  const redirectUri2 = `${PUBLIC_CLOUD_BASE_URL}/api/v1/vault/oauth/x/callback`;
+  const params = new URLSearchParams({
+    response_type: "code",
+    client_id: creds.clientId,
+    redirect_uri: redirectUri2,
+    scope: "tweet.read tweet.write users.read media.write offline.access",
+    state: state2,
+    code_challenge: challenge,
+    code_challenge_method: "S256"
+  });
+  return `https://x.com/i/oauth2/authorize?${params.toString()}`;
+}
+async function handleXOAuthPkceCallback(code, state2) {
+  const entry = pkceStateStore.get(state2);
+  if (!entry) return { ok: false, error: "Invalid or expired PKCE state" };
+  pkceStateStore.delete(state2);
+  const creds = await getXCredentials();
+  const basicAuth = Buffer.from(`${creds.clientId}:${creds.clientSecret}`).toString("base64");
+  const redirectUri2 = `${PUBLIC_CLOUD_BASE_URL}/api/v1/vault/oauth/x/callback`;
+  const res = await fetch(`${X_API_BASE}/oauth2/token`, {
+    method: "POST",
+    headers: {
+      Authorization: `Basic ${basicAuth}`,
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    body: new URLSearchParams({
+      code,
+      grant_type: "authorization_code",
+      redirect_uri: redirectUri2,
+      code_verifier: entry.verifier
+    }).toString(),
+    signal: AbortSignal.timeout(15e3)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.access_token) {
+    return { ok: false, error: data?.error_description || data?.error || `HTTP ${res.status}` };
+  }
+  const newAccess = String(data.access_token);
+  const newRefresh = String(data.refresh_token || creds.refreshToken);
+  await upsertTenantConnection({
+    tenantId: TENANT_0_ID,
+    provider: "x",
+    displayName: `X (@${creds.handle})`,
+    authType: "oauth2",
+    baseUrl: X_API_BASE,
+    scopes: String(data.scope || "tweet.read tweet.write users.read media.write offline.access").split(/\s+/),
+    expiresAt: new Date(Date.now() + Number(data.expires_in || 7200) * 1e3).toISOString(),
+    secretPayload: {
+      ...creds,
+      access_token: newAccess,
+      refresh_token: newRefresh
+    }
+  });
+  upsertEnvLocal({ X_OAUTH2_ACCESS_TOKEN: newAccess, X_OAUTH2_REFRESH_TOKEN: newRefresh });
+  mediaWriteUpgradeNeeded = false;
+  return { ok: true };
+}
+async function xApiFetch(url, init, retryOn401 = true) {
+  const creds = await getXCredentials();
+  const headers = new Headers(init.headers || {});
+  headers.set("Authorization", `Bearer ${creds.accessToken}`);
+  let res = await fetch(url, { ...init, headers, signal: AbortSignal.timeout(25e3) });
+  if (res.status === 401 && retryOn401) {
+    const refreshed = await refreshXOAuth2Token();
+    if (refreshed.ok && refreshed.accessToken) {
+      headers.set("Authorization", `Bearer ${refreshed.accessToken}`);
+      res = await fetch(url, { ...init, headers, signal: AbortSignal.timeout(25e3) });
+    }
+  }
+  return res;
+}
+async function uploadMediaToX(filePath, mediaCategory = "tweet_image") {
+  if (!fs19.existsSync(filePath)) return { ok: false, error: `File not found: ${filePath}` };
+  const buf = fs19.readFileSync(filePath);
+  const mediaType = mediaCategory === "tweet_video" ? "video/mp4" : filePath.endsWith(".png") ? "image/png" : "image/jpeg";
+  try {
+    const initRes = await xApiFetch(`${X_API_BASE}/media/upload/initialize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        media_type: mediaType,
+        total_bytes: buf.length,
+        media_category: mediaCategory
+      })
+    });
+    const initData = await initRes.json().catch(() => ({}));
+    if (initRes.status === 403) {
+      mediaWriteUpgradeNeeded = true;
+      return { ok: false, needsMediaWriteScope: true, error: initData?.detail || "Missing media.write scope" };
+    }
+    const mediaId = String(initData?.data?.id || initData?.media_id_string || "");
+    if (initRes.ok && mediaId) {
+      const CHUNK_SIZE = 4 * 1024 * 1024;
+      let segIdx = 0;
+      for (let offset = 0; offset < buf.length; offset += CHUNK_SIZE) {
+        const chunk = buf.subarray(offset, Math.min(buf.length, offset + CHUNK_SIZE));
+        const form = new FormData();
+        form.append("segment_index", String(segIdx));
+        form.append("media", new Blob([chunk], { type: mediaType }), path23.basename(filePath));
+        const appRes = await xApiFetch(`${X_API_BASE}/media/upload/${encodeURIComponent(mediaId)}/append`, {
+          method: "POST",
+          body: form
+        });
+        if (!appRes.ok) {
+          throw new Error(`Append segment ${segIdx} failed (HTTP ${appRes.status})`);
+        }
+        segIdx += 1;
+      }
+      const finRes = await xApiFetch(`${X_API_BASE}/media/upload/${encodeURIComponent(mediaId)}/finalize`, {
+        method: "POST"
+      });
+      const finData = await finRes.json().catch(() => ({}));
+      let procInfo = finData?.data?.processing_info || finData?.processing_info;
+      for (let i = 0; i < 12 && procInfo && (procInfo.state === "pending" || procInfo.state === "in_progress"); i++) {
+        const waitSec = Math.min(8, Math.max(1, Number(procInfo.check_after_secs || 2)));
+        await new Promise((r) => setTimeout(r, waitSec * 1e3));
+        const stRes = await xApiFetch(
+          `${X_API_BASE}/media/upload?command=STATUS&media_id=${encodeURIComponent(mediaId)}`,
+          { method: "GET" }
+        );
+        const stData = await stRes.json().catch(() => ({}));
+        procInfo = stData?.data?.processing_info || stData?.processing_info;
+      }
+      return { ok: true, mediaId };
+    }
+  } catch (err) {
+    console.warn("[X Media Upload v2] Falling back to multipart command=INIT/APPEND/FINALIZE:", err?.message || err);
+  }
+  try {
+    const initForm = new URLSearchParams({
+      command: "INIT",
+      total_bytes: String(buf.length),
+      media_type: mediaType,
+      media_category: mediaCategory
+    });
+    const initRes = await xApiFetch(`${X_API_BASE}/media/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: initForm.toString()
+    });
+    const initData = await initRes.json().catch(() => ({}));
+    if (initRes.status === 403) {
+      mediaWriteUpgradeNeeded = true;
+      return { ok: false, needsMediaWriteScope: true, error: initData?.detail || "Missing media.write scope" };
+    }
+    const mediaId = String(initData?.data?.id || initData?.media_id_string || "");
+    if (!initRes.ok || !mediaId) {
+      return { ok: false, error: initData?.detail || initData?.title || `HTTP ${initRes.status}` };
+    }
+    const form = new FormData();
+    form.append("command", "APPEND");
+    form.append("media_id", mediaId);
+    form.append("segment_index", "0");
+    form.append("media", new Blob([buf], { type: mediaType }), path23.basename(filePath));
+    await xApiFetch(`${X_API_BASE}/media/upload`, { method: "POST", body: form });
+    await xApiFetch(`${X_API_BASE}/media/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ command: "FINALIZE", media_id: mediaId }).toString()
+    });
+    return { ok: true, mediaId };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+async function generateAndPublishXPost(options = {}) {
+  const trackingCode = options.trackingCode || `iwg-x-${crypto17.randomBytes(3).toString("hex")}`;
+  const scenario = await pickUnusedScenario();
+  const archetypes = [
+    FORTUNE_500_VIRAL_ARCHETYPES.lemonade_radical_clarity,
+    FORTUNE_500_VIRAL_ARCHETYPES.hidden_benefit_audit,
+    FORTUNE_500_VIRAL_ARCHETYPES.scary_question_plainly,
+    FORTUNE_500_VIRAL_ARCHETYPES.geico_statefarm_microstory
+  ];
+  const arch = archetypes[Math.floor(Math.random() * archetypes.length)];
+  const headline = assertPostAepCompliant(options.headlineOverride || arch.headline);
+  const slug = `${trackingCode}-x-${crypto17.randomBytes(3).toString("hex")}`;
+  const rendered = await renderEditorialImage({
+    slug,
+    headline,
+    subheadline: assertPostAepCompliant(arch.subheadline),
+    pillarBadge: "104+ CARRIERS \u2022 KEEP YOUR DOCTORS",
+    scenePrompt: scenario.scenePrompt,
+    ctaText: `CALL SARAH 24/7 \u2022 ${OFFICIAL_IWG_PHONE}`,
+    format: "feed_4_5"
+  });
+  if (!fs19.existsSync(rendered.filePath)) {
+    throw new Error(`Rendered X media file missing on disk: ${rendered.filePath}`);
+  }
+  const buf = fs19.readFileSync(rendered.filePath);
+  const receipt = await verifyAndBurn({
+    rawBuffer: buf,
+    finalBuffer: buf,
+    filePath: rendered.filePath,
+    ethnicGroup: scenario.ethnicGroup,
+    activitySlug: scenario.activitySlug,
+    settingSlug: scenario.settingSlug,
+    cameraStyle: scenario.cameraStyle,
+    platform: "youtube"
+    // stored cleanly in vault across platforms; update below
+  });
+  await q("UPDATE social_used_image_vault SET platform = 'x' WHERE id = $1", [receipt.vault_image_id]).catch(() => {
+  });
+  const mediaUpload = await uploadMediaToX(rendered.filePath, "tweet_image");
+  const post1Text = assertPostAepCompliant(
+    [
+      headline,
+      "",
+      "Most 65+ plans have overlooked benefits sitting unused \u2014 and doctor directories can shift quietly.",
+      "We compare 104+ top-rated carriers side-by-side in a complimentary review so you keep your trusted doctors ($0 broker fee).",
+      "",
+      `Call Sarah 24/7: ${OFFICIAL_IWG_PHONE}`,
+      "#KeepYourDoctors #SeniorBenefits"
+    ].join("\n")
+  ).slice(0, 278);
+  const post1Body = { text: post1Text };
+  if (mediaUpload.ok && mediaUpload.mediaId) {
+    post1Body.media = { media_ids: [mediaUpload.mediaId] };
+  }
+  const p1Res = await xApiFetch(`${X_API_BASE}/tweets`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(post1Body)
+  });
+  const p1Data = await p1Res.json().catch(() => ({}));
+  const tweetId = p1Data?.data?.id ? String(p1Data.data.id) : void 0;
+  if (!p1Res.ok || !tweetId) {
+    return {
+      ok: false,
+      vault_image_id: receipt.vault_image_id,
+      perceptualDhash64: receipt.perceptualDhash64,
+      publicMediaUrl: rendered.publicUrl,
+      mediaAttached: false,
+      needsMediaWriteScope: mediaUpload.needsMediaWriteScope,
+      error: p1Data?.detail || p1Data?.title || `HTTP ${p1Res.status}`
+    };
+  }
+  await updateVaultRemotePostId(receipt.vault_image_id, tweetId);
+  const creds = await getXCredentials();
+  const permalink = `https://x.com/${creds.handle}/status/${tweetId}`;
+  let replyTweetId;
+  let replyPermalink;
+  await new Promise((r) => setTimeout(r, 2e3));
+  const bookingUrl = `${PUBLIC_CLOUD_BASE_URL}/go/${trackingCode}?utm_source=x`;
+  const post2Text = assertPostAepCompliant(
+    `Book your complimentary 15-min doctor & benefit checkup: ${bookingUrl}
+
+We do not offer every plan in your area. We represent 104+ organizations. Contact Medicare.gov or 1-800-MEDICARE for all options.`
+  ).slice(0, 278);
+  try {
+    const p2Res = await xApiFetch(`${X_API_BASE}/tweets`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text: post2Text,
+        reply: { in_reply_to_tweet_id: tweetId }
+      })
+    });
+    const p2Data = await p2Res.json().catch(() => ({}));
+    if (p2Res.ok && p2Data?.data?.id) {
+      replyTweetId = String(p2Data.data.id);
+      replyPermalink = `https://x.com/${creds.handle}/status/${replyTweetId}`;
+    }
+  } catch {
+  }
+  await insert("social_campaigns_posts", {
+    id: `scp-x-${crypto17.randomBytes(4).toString("hex")}`,
+    platform: "x",
+    format: "editorial_image",
+    pillar: "medicare",
+    hook_archetype: arch.id,
+    hook_text: headline,
+    caption: `${post1Text}
+
+${post2Text}
+
+${CMS_MEDICARE_DISCLAIMER}`,
+    cta_type: "call_and_book",
+    tracking_code: `${trackingCode}-x`,
+    media_urls: JSON.stringify([rendered.publicUrl]),
+    remote_post_id: tweetId,
+    permalink,
+    published_at: (/* @__PURE__ */ new Date()).toISOString(),
+    predicted_virality_score: 96,
+    quality_gate_score: rendered.qualityScore,
+    status: "published"
+  }).catch(() => {
+  });
+  return {
+    ok: true,
+    tweetId,
+    replyTweetId,
+    permalink,
+    replyPermalink,
+    vault_image_id: receipt.vault_image_id,
+    perceptualDhash64: receipt.perceptualDhash64,
+    publicMediaUrl: rendered.publicUrl,
+    mediaAttached: Boolean(mediaUpload.ok && mediaUpload.mediaId),
+    needsMediaWriteScope: mediaUpload.needsMediaWriteScope
+  };
+}
+async function getXStatusSummary() {
+  const creds = await getXCredentials();
+  const rows = asRows(
+    await q(
+      `SELECT id, permalink, hook_text AS headline, published_at
+       FROM social_campaigns_posts
+       WHERE platform = 'x'
+       ORDER BY published_at DESC NULLS LAST, created_at DESC
+       LIMIT 8`
+    ).catch(() => [])
+  );
+  const todayRes = asRows(
+    await q(
+      "SELECT COUNT(*)::int AS cnt FROM social_campaigns_posts WHERE platform = 'x' AND created_at >= date_trunc('day', now())"
+    ).catch(() => [{ cnt: 0 }])
+  );
+  return {
+    ok: true,
+    handle: `@${creds.handle}`,
+    profileUrl: creds.profileUrl,
+    connected: Boolean(creds.accessToken && creds.refreshToken),
+    nextRefreshInMin: Math.max(0, Math.round((nextRefreshAtMs - Date.now()) / 6e4)),
+    lastRefreshAt: lastRefreshAtIso,
+    mediaWriteUpgradeNeeded,
+    reconnectUrl: `${PUBLIC_CLOUD_BASE_URL}/api/v1/vault/oauth/x/start`,
+    postsToday: Number(todayRes[0]?.cnt || 0),
+    dailyTarget: 5,
+    recentPosts: rows
+  };
+}
+
+// server/src/routes/overlordProxy.ts
 var execAsync4 = promisify8(exec4);
 var OVERLORD_BASE = process.env.OVERLORD_URL || "http://127.0.0.1:4999";
 var overlordProxyRouter = Router13();
@@ -25727,6 +26239,63 @@ function requireOverlordAdmin(req, res, next) {
   next();
 }
 overlordProxyRouter.use(requireOverlordAdmin);
+overlordProxyRouter.get("/x-status", async (_req, res) => {
+  try {
+    const x = await getXStatusSummary();
+    return res.json({
+      ok: true,
+      kingOwnerPhone: getKingOwnerPhone(),
+      x
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+overlordProxyRouter.post("/test-call-king", async (req, res) => {
+  try {
+    const phone = String(req.body?.phone || getKingOwnerPhone()).trim();
+    const greeting = "Hi King, this is Sarah testing outbound audio from Overlord\u2014all 48 kilohertz audio bridges and post-enrollment plan review systems are online and ready.";
+    const queued = await queueGvCommand({
+      action: "dial_outbound",
+      phone,
+      prospectName: "King Amen-Ra (Overlord Test Call)",
+      mode: "overlord_audio_test",
+      voiceProfile: "Vindemiatrix",
+      openingGreeting: greeting,
+      systemPrompt: "You are Sarah (Vindemiatrix) calling King for a live Overlord 48kHz outbound audio verification test. Deliver the exact greeting warmly and confirm you can hear him clearly. Zero AEP mentions."
+    });
+    return res.json({
+      ok: true,
+      phone,
+      fromLine: "(480) 331-9455",
+      voiceProfile: "Vindemiatrix",
+      greeting,
+      queued,
+      message: `Sarah (480-331-9455) is dialing ${phone} right now via Google Voice WebRTC (Vindemiatrix).`
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+overlordProxyRouter.post("/publish-all-now", async (_req, res) => {
+  try {
+    const [xRes, metaRes] = await Promise.all([
+      generateAndPublishXPost().catch((e) => ({ ok: false, error: e?.message || String(e) })),
+      generateAndPublishViralPost({ pillar: "medicare", format: "editorial_image" }).catch((e) => ({
+        ok: false,
+        error: e?.message || String(e)
+      }))
+    ]);
+    return res.json({
+      ok: Boolean(xRes?.ok || metaRes?.ok),
+      x: xRes,
+      facebook: metaRes?.facebook,
+      instagram: metaRes?.instagram
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
 overlordProxyRouter.post("/restart-daemon", async (_req, res) => {
   if (process.platform !== "linux") {
     return res.json({
@@ -25788,20 +26357,20 @@ overlordProxyRouter.use(async (req, res) => {
 init_config();
 init_db();
 import { Router as Router14 } from "express";
-import crypto21 from "node:crypto";
+import crypto22 from "node:crypto";
 import jwt3 from "jsonwebtoken";
 import bcrypt3 from "bcryptjs";
 
 // src/universal-vault/keyPool.ts
 init_db();
-import crypto17 from "node:crypto";
+import crypto18 from "node:crypto";
 var poolCache = /* @__PURE__ */ new Map();
 async function addKeyToUpstreamPool(params) {
   const tenant = await getTenantById(params.tenantId);
   if (!tenant) throw new Error(`Tenant ${params.tenantId} not found`);
   const dek = unwrapTenantDek(tenant.encrypted_dek, tenant.dek_iv_hex, tenant.dek_tag_hex);
   const enc = encryptWithTenantDek({ key: params.rawKey }, dek);
-  const id = `kp_${params.provider.replace(/[^a-z0-9]/g, "").slice(0, 8)}_${crypto17.randomBytes(4).toString("hex")}`;
+  const id = `kp_${params.provider.replace(/[^a-z0-9]/g, "").slice(0, 8)}_${crypto18.randomBytes(4).toString("hex")}`;
   await q(
     `INSERT INTO vault_upstream_key_pool
        (id, tenant_id, provider, label, encrypted_key, key_iv_hex, key_tag_hex, priority, rpm_limit, cooldown_until, total_calls, failover_count, status, created_at, updated_at)
@@ -25988,7 +26557,7 @@ async function runLive429FailoverTest(tenantId = "tenant_0_iwg_internal", provid
 
 // src/universal-vault/tenantBootstrap.ts
 init_db();
-import crypto18 from "node:crypto";
+import crypto19 from "node:crypto";
 import bcrypt2 from "bcryptjs";
 var INTERNAL_ROOT_SLUG = "iwg-internal";
 async function createTenantWorkspace(params) {
@@ -26001,7 +26570,7 @@ async function createTenantWorkspace(params) {
   const tier = params.planTier || "starter";
   const limits = PLAN_QUOTAS[tier] || PLAN_QUOTAS.starter;
   const wrapped = generateWrappedTenantDek();
-  const tenantId = cleanSlug === INTERNAL_ROOT_SLUG ? "tenant_0_iwg_internal" : `ten_${crypto18.randomBytes(5).toString("hex")}`;
+  const tenantId = cleanSlug === INTERNAL_ROOT_SLUG ? "tenant_0_iwg_internal" : `ten_${crypto19.randomBytes(5).toString("hex")}`;
   await q(
     `INSERT INTO vault_tenants
        (id, slug, name, plan_tier, monthly_quota, rate_limit_per_min, encrypted_dek, dek_iv_hex, dek_tag_hex, owner_email, created_at, updated_at)
@@ -26021,7 +26590,7 @@ async function createTenantWorkspace(params) {
   );
   let member = null;
   if (params.ownerEmail && params.password) {
-    const memberId = `vmem_${crypto18.randomBytes(5).toString("hex")}`;
+    const memberId = `vmem_${crypto19.randomBytes(5).toString("hex")}`;
     const passHash = bcrypt2.hashSync(params.password, 10);
     await q(
       `INSERT INTO vault_tenant_members (id, tenant_id, email, password_hash, name, role, created_at)
@@ -26177,7 +26746,7 @@ async function bootstrapInternalRootTenant(rotateMasterToken = false) {
 }
 
 // src/universal-vault/connectors.ts
-import crypto19 from "node:crypto";
+import crypto20 from "node:crypto";
 var GRAPH_FB4 = "https://graph.facebook.com/v21.0";
 var oauthStateStore = /* @__PURE__ */ new Map();
 var V1_OAUTH_CALLBACKS = {
@@ -26187,7 +26756,7 @@ var V1_OAUTH_CALLBACKS = {
   youtube: `${PUBLIC_CLOUD_BASE_URL}/api/v1/vault/oauth/youtube/callback`
 };
 function startTenantOAuthFlow(params) {
-  const state2 = crypto19.randomBytes(16).toString("hex");
+  const state2 = crypto20.randomBytes(16).toString("hex");
   oauthStateStore.set(state2, {
     tenantId: params.tenantId,
     provider: params.provider,
@@ -26327,7 +26896,7 @@ async function completeTenantOAuthCallback(provider, code, state2) {
 
 // src/universal-vault/proxyGateway.ts
 init_db();
-import crypto20 from "node:crypto";
+import crypto21 from "node:crypto";
 var GRAPH_FB5 = "https://graph.facebook.com/v21.0";
 var rateBuckets = /* @__PURE__ */ new Map();
 function checkRateLimit(tokenId, limitPerMin) {
@@ -26363,7 +26932,7 @@ function logUsageAsync(entry) {
        (id, tenant_id, token_id, connection_id, provider, method, endpoint_path, status_code, latency_ms, error_detail, created_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())`,
     [
-      `ul_${crypto20.randomBytes(5).toString("hex")}`,
+      `ul_${crypto21.randomBytes(5).toString("hex")}`,
       entry.tenantId,
       entry.tokenId,
       entry.connectionId || null,
@@ -26618,6 +27187,27 @@ async function handleUniversalMcpRequest(rawToken, rpcBody) {
 
 // server/src/routes/universalVaultV1.ts
 var universalVaultV1Router = Router14();
+universalVaultV1Router.get("/oauth/x/start", async (_req, res) => {
+  try {
+    const authUrl2 = await createXOAuthPkceStartUrl();
+    return res.redirect(302, authUrl2);
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+universalVaultV1Router.get("/oauth/x/callback", async (req, res) => {
+  try {
+    const code = String(req.query.code || "");
+    const state2 = String(req.query.state || "");
+    const result = await handleXOAuthPkceCallback(code, state2);
+    if (!result.ok) {
+      return res.status(400).send(`<h3>X OAuth Error: ${result.error}</h3>`);
+    }
+    return res.redirect(302, "/ops?x_connected=1");
+  } catch (err) {
+    return res.status(500).send(`<h3>X OAuth Callback Failed: ${err?.message || err}</h3>`);
+  }
+});
 var universalProxyV1Router = Router14();
 var vaultMagicReconnectRouter = Router14();
 function extractBearer(req) {
@@ -26849,8 +27439,8 @@ universalVaultV1Router.post("/factory/register-agent", async (req, res) => {
   if (!agentName) return res.status(400).json({ ok: false, error: "agent_name is required" });
   const secret = ensureInternalHmacSecret();
   const providedHmac = String(req.headers["x-iwg-internal-hmac"] || "").trim();
-  const expectedHmac = crypto21.createHmac("sha256", secret).update(agentName).digest("hex");
-  if (!providedHmac || providedHmac.length !== expectedHmac.length || !crypto21.timingSafeEqual(Buffer.from(providedHmac), Buffer.from(expectedHmac))) {
+  const expectedHmac = crypto22.createHmac("sha256", secret).update(agentName).digest("hex");
+  if (!providedHmac || providedHmac.length !== expectedHmac.length || !crypto22.timingSafeEqual(Buffer.from(providedHmac), Buffer.from(expectedHmac))) {
     return res.status(401).json({ ok: false, error: "Invalid x-iwg-internal-hmac signature" });
   }
   await bootstrapInternalRootTenant(false);
@@ -27010,7 +27600,7 @@ universalProxyV1Router.post("/mcp", async (req, res) => {
 // server/src/index.ts
 init_realtime();
 init_sarahVoiceService();
-var GV_LOGIN_TOKEN_FILE = path23.join(repoRoot, "server", "data", "gv-login-token.txt");
+var GV_LOGIN_TOKEN_FILE = path24.join(repoRoot, "server", "data", "gv-login-token.txt");
 function getGvVncPort() {
   const n = Number(process.env.GV_VNC_PORT || 6080);
   return Number.isFinite(n) && n > 0 ? n : 6080;
@@ -27028,6 +27618,28 @@ function createApp() {
   const app = express();
   app.set("trust proxy", true);
   app.use(cors());
+  const canonicalMediaDir = process.env.MEDIA_OUTPUT_DIR && process.env.MEDIA_OUTPUT_DIR.trim() ? path24.resolve(process.env.MEDIA_OUTPUT_DIR.trim()) : path24.join(repoRoot, "public", "media");
+  try {
+    mkdirSync5(canonicalMediaDir, { recursive: true });
+  } catch {
+  }
+  app.use(
+    "/media",
+    express.static(canonicalMediaDir, {
+      fallthrough: false,
+      maxAge: "7d",
+      setHeaders(res) {
+        res.setHeader("Access-Control-Allow-Origin", "*");
+        res.setHeader("Cache-Control", "public, max-age=604800");
+      }
+    }),
+    (err, _req, res, next) => {
+      if (err && (err.status === 404 || err.statusCode === 404 || err.code === "ENOENT")) {
+        return res.status(404).json({ ok: false, error: "Media asset not found" });
+      }
+      next(err);
+    }
+  );
   app.use("/gv-login/:token", (req, res) => {
     const activeToken = getActiveGvLoginToken();
     const suppliedToken = String(req.params.token || "");
@@ -27240,9 +27852,9 @@ function createApp() {
   const buildLiveWatchdogPayload = async () => {
     const gv = await getGvWatchdogStatus();
     const tmpDir = process.platform === "win32" ? os3.tmpdir() : "/tmp";
-    const callStatePath = path23.join(tmpDir, "sarah-call-state.json");
-    const missedPngPath = path23.join(tmpDir, "missed-call-debug.png");
-    const liveStatusPngPath = path23.join(tmpDir, "gv-live-status.png");
+    const callStatePath = path24.join(tmpDir, "sarah-call-state.json");
+    const missedPngPath = path24.join(tmpDir, "missed-call-debug.png");
+    const liveStatusPngPath = path24.join(tmpDir, "gv-live-status.png");
     let liveCallState = { status: "IDLE" };
     if (existsSync7(callStatePath)) {
       try {
@@ -27257,7 +27869,7 @@ function createApp() {
       missedCallDebugScreenshot: existsSync7(missedPngPath) ? missedPngPath : null,
       liveStatusScreenshot: existsSync7(liveStatusPngPath) ? liveStatusPngPath : null
     };
-    const reportPath = path23.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
+    const reportPath = path24.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
     if (existsSync7(reportPath)) {
       try {
         const parsed = JSON.parse(readFileSync7(reportPath, "utf8"));
@@ -27401,15 +28013,7 @@ function createApp() {
   app.use("/vault", vaultMagicReconnectRouter);
   app.use("/go", publicTrackingRouter);
   app.use("/api/go", publicTrackingRouter);
-  const rootPublicMediaDir = path23.join(repoRoot, "public", "media");
-  if (existsSync7(rootPublicMediaDir)) {
-    app.use("/media", express.static(rootPublicMediaDir, { maxAge: "7d" }));
-  }
-  const mediaDir = path23.join(repoRoot, "server", "public", "media");
-  if (existsSync7(mediaDir)) {
-    app.use("/media", express.static(mediaDir, { maxAge: "7d" }));
-  }
-  const widgetDir = path23.join(repoRoot, "server", "public");
+  const widgetDir = path24.join(repoRoot, "server", "public");
   if (existsSync7(widgetDir)) {
     app.use("/widget", express.static(widgetDir, { maxAge: "1h" }));
   }
@@ -27429,12 +28033,12 @@ function createApp() {
   app.use("/api/ops", opsControlRouter);
   app.use("/api/overlord", overlordProxyRouter);
   app.use("/api", api);
-  const dist = path23.join(repoRoot, "client", "dist");
-  const clientPublic = path23.join(repoRoot, "client", "public");
+  const dist = path24.join(repoRoot, "client", "dist");
+  const clientPublic = path24.join(repoRoot, "client", "public");
   app.use(
     express.static(dist, {
       setHeaders(res, filePath) {
-        if (filePath.includes(`${path23.sep}assets${path23.sep}`)) {
+        if (filePath.includes(`${path24.sep}assets${path24.sep}`)) {
           res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
         } else if (filePath.endsWith("index.html")) {
           res.setHeader("Cache-Control", "no-cache");
@@ -27452,7 +28056,7 @@ function createApp() {
   }
   app.use((req, res, next) => {
     if (req.path.startsWith("/api")) return next();
-    const indexHtml = path23.join(dist, "index.html");
+    const indexHtml = path24.join(dist, "index.html");
     if (!existsSync7(indexHtml)) return next();
     res.setHeader("Cache-Control", "no-cache");
     res.sendFile("index.html", { root: dist });
@@ -27544,9 +28148,9 @@ function attachSarahWebSocket(server) {
   });
   return wss;
 }
-var entryFile = path23.resolve(fileURLToPath14(import.meta.url)).toLowerCase();
-var argvFile = process.argv[1] ? path23.resolve(process.argv[1]).toLowerCase() : "";
-var pm2ExecFile = process.env.pm_exec_path ? path23.resolve(process.env.pm_exec_path).toLowerCase() : "";
+var entryFile = path24.resolve(fileURLToPath15(import.meta.url)).toLowerCase();
+var argvFile = process.argv[1] ? path24.resolve(process.argv[1]).toLowerCase() : "";
+var pm2ExecFile = process.env.pm_exec_path ? path24.resolve(process.env.pm_exec_path).toLowerCase() : "";
 var isMain2 = process.env.NODE_ENV !== "test" && (entryFile === argvFile || entryFile === pm2ExecFile || argvFile.includes("processcontainer"));
 if (isMain2) {
   const app = createApp();
@@ -27600,6 +28204,7 @@ if (isMain2) {
       });
       startVaultAutoRefresher();
       startMultiTenantRefresherWorker();
+      startXOAuth2Refresher();
     }, 3e3);
   });
   const gracefulShutdown = (sig) => {

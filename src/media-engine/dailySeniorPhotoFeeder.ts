@@ -34,7 +34,10 @@ const REPO_ROOT =
     ? path.resolve(__dirname, '..')
     : path.resolve(__dirname, '..', '..');
 
-export const DAILY_SENIORS_DIR = path.join(REPO_ROOT, 'public', 'media', 'daily-seniors');
+export const DAILY_SENIORS_DIR =
+  process.env.MEDIA_OUTPUT_DIR && process.env.MEDIA_OUTPUT_DIR.trim()
+    ? path.join(path.resolve(process.env.MEDIA_OUTPUT_DIR.trim()), 'daily-seniors')
+    : path.join(REPO_ROOT, 'public', 'media', 'daily-seniors');
 const SOCIAL_QUEUE_DIR = path.join(REPO_ROOT, 'server', 'data', 'social_queue');
 const PUBLIC_BASE_URL = 'https://voice.iwillglobal.com/media/daily-seniors';
 
@@ -185,12 +188,13 @@ async function generateRawPhoto(
 
   const prompt = `Vibrant active ${ethnicGroup} aged 65 to 74 enjoying ${activityScene}. ${CAMERA_STYLE}. Vertical ${aspectRatio} composition with clean breathing room at top and bottom for editorial headline placement.`;
 
-  for (const model of ['gemini-2.5-flash-image', 'gemini-3.1-flash-image']) {
+  for (const model of ['gemini-2.5-flash-image', 'gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image']) {
     try {
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
         {
           method: 'POST',
+          signal: AbortSignal.timeout(45000),
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }] }],
@@ -259,6 +263,7 @@ async function visionGatePhoto(
       `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
         method: 'POST',
+        signal: AbortSignal.timeout(30000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: [

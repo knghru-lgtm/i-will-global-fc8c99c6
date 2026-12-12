@@ -43,6 +43,7 @@ import { ensureSeededHookGenes } from '../../src/media-engine/strategist.ts';
 import { mineCallerQuestions } from '../../src/media-engine/callerMiner.ts';
 import { runDailySeniorPhotoBatch } from '../../src/media-engine/dailySeniorPhotoFeeder.ts';
 import { runCompetitorSpyAndAutoUpgrade } from '../../src/media-engine/competitorSpy.ts';
+import { generateAndPublishXPost, startXOAuth2Refresher } from '../../src/media-engine/publishers/xPublisher.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -81,10 +82,10 @@ function getArizonaNowMinutes() {
 
 const SLOT_MINUTES_MST = {
   '7:30 AM MST': 7 * 60 + 30,
-  '11:30 AM MST': 11 * 60 + 30,
-  '3:00 PM MST': 15 * 60,
-  '6:30 PM MST': 18 * 60 + 30,
-  '8:00 PM MST': 20 * 60,
+  '10:30 AM MST': 10 * 60 + 30,
+  '1:30 PM MST': 13 * 60 + 30,
+  '4:30 PM MST': 16 * 60 + 30,
+  '7:30 PM MST': 19 * 60 + 30,
 };
 
 let lastOptimizedDate = '';
@@ -104,6 +105,7 @@ async function tick() {
 
   if (!genesSeeded) {
     genesSeeded = true;
+    startXOAuth2Refresher();
     try {
       const genes = await ensureSeededHookGenes();
       console.log(`[Social Scheduler] Genetic Hook Pool active: ${genes.length} genes loaded.`);
@@ -190,6 +192,19 @@ async function tick() {
           }
         } catch (igErr) {
           console.error(`[Social Scheduler] Instagram (${post.slot_time_mst}) error:`, igErr?.message || igErr);
+        }
+      }
+      if (!post.x_tweet_id && process.env.X_OAUTH2_ACCESS_TOKEN) {
+        try {
+          const xRes = await generateAndPublishXPost();
+          if (xRes.ok && xRes.tweetId) {
+            post.x_tweet_id = xRes.tweetId;
+            post.x_permalink = xRes.permalink;
+            fs.writeFileSync(queueFile, JSON.stringify(batch, null, 2));
+            console.log(`[Social Scheduler] X (@iwillglobal_, ${post.slot_time_mst}): PUBLISHED ${xRes.permalink}`);
+          }
+        } catch (xErr) {
+          console.error(`[Social Scheduler] X (${post.slot_time_mst}) error:`, xErr?.message || xErr);
         }
       }
     }

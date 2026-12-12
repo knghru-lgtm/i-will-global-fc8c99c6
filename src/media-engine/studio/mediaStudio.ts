@@ -22,7 +22,10 @@ const REPO_ROOT =
   path.basename(__dirname) === 'api'
     ? path.resolve(__dirname, '..')
     : path.resolve(__dirname, '..', '..', '..');
-export const PUBLIC_MEDIA_DIR = path.join(REPO_ROOT, 'server', 'public', 'media');
+export const PUBLIC_MEDIA_DIR =
+  process.env.MEDIA_OUTPUT_DIR && process.env.MEDIA_OUTPUT_DIR.trim()
+    ? path.resolve(process.env.MEDIA_OUTPUT_DIR.trim())
+    : path.join(REPO_ROOT, 'public', 'media');
 try {
   fs.mkdirSync(PUBLIC_MEDIA_DIR, { recursive: true });
 } catch {
