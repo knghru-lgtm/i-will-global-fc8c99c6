@@ -10,6 +10,7 @@ import { ChangePasswordModal } from './ChangePasswordModal';
 import { CallPanel } from './CallPanel';
 import { WarmTransferModal } from './WarmTransferModal';
 import { LiveCallBanner } from './LiveCallBanner';
+import { OverlordDrawer, OverlordHeaderButton, type OverlordStatusPayload } from './OverlordDrawer';
 import { api } from '../lib/api';
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -26,6 +27,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [isQuotingMenuOpen, setIsQuotingMenuOpen] = useState(false);
   const [copilotDispositionContact, setCopilotDispositionContact] = useState<any>(null);
   const [isWarmTransferOpen, setIsWarmTransferOpen] = useState(false);
+  const [isOverlordDrawerOpen, setIsOverlordDrawerOpen] = useState(false);
+  const [overlordStatus, setOverlordStatus] = useState<OverlordStatusPayload | null>(null);
   const [sarahStatus, setSarahStatus] = useState<{ is_campaign_active: boolean; is_on_warm_transfer: boolean }>({ is_campaign_active: false, is_on_warm_transfer: false });
   const headerScrollRef = React.useRef<HTMLDivElement | null>(null);
 
@@ -106,6 +109,28 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     const interval = setInterval(beat, 60_000);
     return () => clearInterval(interval);
   }, [sarahStatus.is_campaign_active]);
+
+  const refreshOverlordStatus = React.useCallback(async () => {
+    if (activeRole !== 'admin') return;
+    try {
+      const token = localStorage.getItem('iwg_token') || '';
+      if (!token) return;
+      const res = await fetch('/api/overlord/status', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => null);
+      if (data) setOverlordStatus(data);
+    } catch {
+      setOverlordStatus({ ok: false, offline: true, statusLevel: 'ATTENTION NEEDED' });
+    }
+  }, [activeRole]);
+
+  React.useEffect(() => {
+    if (activeRole !== 'admin') return;
+    void refreshOverlordStatus();
+    const id = setInterval(() => void refreshOverlordStatus(), 8000);
+    return () => clearInterval(id);
+  }, [activeRole, refreshOverlordStatus]);
 
   // Close mobile drawer and quoting menu on route navigation
   React.useEffect(() => {
@@ -334,6 +359,17 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               }
             }}
           >
+            {/* 0. Persistent Top-Header OVERLORD Live Command Button (Admin) */}
+            {activeRole === 'admin' && (
+              <OverlordHeaderButton
+                status={overlordStatus}
+                onClick={() => {
+                  setIsOverlordDrawerOpen(true);
+                  void refreshOverlordStatus();
+                }}
+              />
+            )}
+
             {/* 1. Talk to Sarah Voice AI Receptionist & (Admin-Only) Outbound Caller (480) 331-9455 — FIRST BUTTON IN TOP BAR */}
             <button
               type="button"
@@ -756,6 +792,14 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         <RunningLateModal isOpen={isRunningLateOpen} onClose={() => setIsRunningLateOpen(false)} />
       )}
       <ChangePasswordModal isOpen={isChangePasswordOpen} onClose={() => setIsChangePasswordOpen(false)} />
+      {activeRole === 'admin' && (
+        <OverlordDrawer
+          isOpen={isOverlordDrawerOpen}
+          onClose={() => setIsOverlordDrawerOpen(false)}
+          status={overlordStatus}
+          onRefresh={refreshOverlordStatus}
+        />
+      )}
 
       {/* Global Disposition CallPanel Triggered from Copilot */}
       {copilotDispositionContact && (

@@ -25713,10 +25713,81 @@ opsControlRouter.get("/audit", async (_req, res) => {
   }
 });
 
+// server/src/routes/overlordProxy.ts
+import { Router as Router13 } from "express";
+import { exec as exec4 } from "node:child_process";
+import { promisify as promisify8 } from "node:util";
+var execAsync4 = promisify8(exec4);
+var OVERLORD_BASE = process.env.OVERLORD_URL || "http://127.0.0.1:4999";
+var overlordProxyRouter = Router13();
+function requireOverlordAdmin(req, res, next) {
+  if (!req.user || req.user.role !== "admin") {
+    return res.status(403).json({ ok: false, error: "Overlord Control requires Admin privileges." });
+  }
+  next();
+}
+overlordProxyRouter.use(requireOverlordAdmin);
+overlordProxyRouter.post("/restart-daemon", async (_req, res) => {
+  if (process.platform !== "linux") {
+    return res.json({
+      ok: true,
+      simulated: true,
+      message: `Local dev (${process.platform}): systemd restart runs on production VM 35.202.66.108.`
+    });
+  }
+  try {
+    const { stdout, stderr } = await execAsync4("sudo -n systemctl restart iwg-overlord.service && systemctl is-active iwg-overlord.service", {
+      timeout: 15e3
+    });
+    return res.json({
+      ok: true,
+      service: "iwg-overlord.service",
+      status: String(stdout || "").trim() || "active",
+      stderr: String(stderr || "").trim() || void 0
+    });
+  } catch (err) {
+    return res.status(500).json({
+      ok: false,
+      error: err?.stderr || err?.message || "Failed to restart iwg-overlord.service"
+    });
+  }
+});
+overlordProxyRouter.use(async (req, res) => {
+  const upstreamPath = req.url || "/status";
+  const targetUrl = `${OVERLORD_BASE}${upstreamPath.startsWith("/") ? upstreamPath : `/${upstreamPath}`}`;
+  try {
+    const method = req.method.toUpperCase();
+    const init = {
+      method,
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(25e3)
+    };
+    if (method !== "GET" && method !== "HEAD") {
+      init.body = JSON.stringify(req.body || {});
+    }
+    const upstream = await fetch(targetUrl, init);
+    const text = await upstream.text();
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const json = JSON.parse(text);
+      return res.status(upstream.status).json(json);
+    } catch {
+      return res.status(upstream.status).type("text/plain").send(text);
+    }
+  } catch (err) {
+    return res.status(503).json({
+      ok: false,
+      offline: true,
+      state: "ATTENTION_NEEDED",
+      error: `Overlord daemon (${OVERLORD_BASE}) unreachable: ${err?.message || String(err)}`
+    });
+  }
+});
+
 // server/src/routes/universalVaultV1.ts
 init_config();
 init_db();
-import { Router as Router13 } from "express";
+import { Router as Router14 } from "express";
 import crypto21 from "node:crypto";
 import jwt3 from "jsonwebtoken";
 import bcrypt3 from "bcryptjs";
@@ -26546,9 +26617,9 @@ async function handleUniversalMcpRequest(rawToken, rpcBody) {
 }
 
 // server/src/routes/universalVaultV1.ts
-var universalVaultV1Router = Router13();
-var universalProxyV1Router = Router13();
-var vaultMagicReconnectRouter = Router13();
+var universalVaultV1Router = Router14();
+var universalProxyV1Router = Router14();
+var vaultMagicReconnectRouter = Router14();
 function extractBearer(req) {
   const h = String(req.headers["x-universal-token"] || req.headers.authorization || "").trim();
   if (h.toLowerCase().startsWith("bearer ")) return h.slice(7).trim();
@@ -27356,6 +27427,7 @@ function createApp() {
   app.use("/api/media", mediaMachineRouter);
   app.use("/api/vault", tokenVaultAdminRouter);
   app.use("/api/ops", opsControlRouter);
+  app.use("/api/overlord", overlordProxyRouter);
   app.use("/api", api);
   const dist = path23.join(repoRoot, "client", "dist");
   const clientPublic = path23.join(repoRoot, "client", "public");

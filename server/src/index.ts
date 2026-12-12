@@ -22,6 +22,7 @@ import { metaSocialWebhook } from './routes/webhooksMetaSocial.ts';
 import { mediaMachineRouter, publicTrackingRouter } from './routes/mediaMachine.ts';
 import { tokenVaultPublicRouter, tokenVaultAdminRouter } from './routes/tokenVault.ts';
 import { opsControlRouter } from './routes/opsControl.ts';
+import { overlordProxyRouter } from './routes/overlordProxy.ts';
 import { ensureOpsMasterPin } from '../../src/ops/serviceController.ts';
 import {
   universalVaultV1Router,
@@ -513,6 +514,7 @@ export function createApp() {
   app.use('/api/media', mediaMachineRouter);
   app.use('/api/vault', tokenVaultAdminRouter);
   app.use('/api/ops', opsControlRouter);
+  app.use('/api/overlord', overlordProxyRouter);
   app.use('/api', api);
 
   // Serve the built 100% online web app on Google Cloud (https://iwillglobal.com & https://voice.iwillglobal.com)
