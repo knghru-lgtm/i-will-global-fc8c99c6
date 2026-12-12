@@ -32,6 +32,7 @@ import { generateAndPublishViralPost } from '../media-engine/publisherPipeline.t
 import { runDailySeniorPhotoBatch } from '../media-engine/dailySeniorPhotoFeeder.ts';
 import { harvestMetaCommentsOnce } from '../media-engine/leadHarvester.ts';
 import { pollMetaInsightsSnapshots } from '../media-engine/learner.ts';
+import { runCompetitorSpyAndAutoUpgrade } from '../media-engine/competitorSpy.ts';
 
 const execAsync = promisify(exec);
 const IS_LINUX = process.platform === 'linux';
@@ -441,6 +442,8 @@ export async function executeOpsAction(input: {
           result = { ok: true, command: sub, data: await harvestMetaCommentsOnce() };
         } else if (sub === 'retry_failed') {
           result = { ok: true, command: sub, data: await pollMetaInsightsSnapshots() };
+        } else if (sub === 'run_competitor_spy') {
+          result = { ok: true, command: sub, data: await runCompetitorSpyAndAutoUpgrade({ upgradeQueuedPosts: true, maxQueueUpgrades: 2 }) };
         } else {
           throw new Error(`Unsupported social_engine_control command "${sub}"`);
         }

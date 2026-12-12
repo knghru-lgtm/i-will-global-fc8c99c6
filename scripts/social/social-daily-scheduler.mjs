@@ -42,6 +42,7 @@ import { pollMetaInsightsSnapshots, runNightlyGrowthPostMortem } from '../../src
 import { ensureSeededHookGenes } from '../../src/media-engine/strategist.ts';
 import { mineCallerQuestions } from '../../src/media-engine/callerMiner.ts';
 import { runDailySeniorPhotoBatch } from '../../src/media-engine/dailySeniorPhotoFeeder.ts';
+import { runCompetitorSpyAndAutoUpgrade } from '../../src/media-engine/competitorSpy.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -89,6 +90,7 @@ const SLOT_MINUTES_MST = {
 let lastOptimizedDate = '';
 let lastNightlyPostMortemDate = '';
 let lastDailySeniorBatchDate = '';
+let lastCompetitorSpyDate = '';
 let lastInsightsPollMs = 0;
 let lastCallerMineMs = 0;
 let lastCommentHarvestMs = 0;
@@ -111,6 +113,19 @@ async function tick() {
   const todayMst = SocialOptimizationLoop.getTodayDateMst();
   const nowMinutes = getArizonaNowMinutes();
   const queueFile = path.join(QUEUE_DIR, `queue-${todayMst}.json`);
+
+  // 4:30 AM MST Daily Autonomous Competitor Ad Spy & Queue Auto-Upgrader
+  if (nowMinutes >= 4 * 60 + 30 && lastCompetitorSpyDate !== todayMst) {
+    lastCompetitorSpyDate = todayMst;
+    try {
+      const spyRes = await runCompetitorSpyAndAutoUpgrade({ upgradeQueuedPosts: true, maxQueueUpgrades: 2 });
+      console.log(
+        `[Social Scheduler] 4:30 AM MST Competitor Spy complete: ${spyRes.benchmarksCaptured.length} benchmarks (${spyRes.harvestSource}), ${spyRes.queuedPostsUpgraded.length} queued posts auto-upgraded.`
+      );
+    } catch (err) {
+      console.error('[Social Scheduler] Competitor Spy error:', err?.message || err);
+    }
+  }
 
   // 6:00 AM MST Daily 65+ Multicultural Photo Generator & Queue Feeder (4 fresh photos/day)
   if (nowMinutes >= 6 * 60 && lastDailySeniorBatchDate !== todayMst) {

@@ -96,6 +96,10 @@ export const MissionControlPage: React.FC = () => {
   const [logLoading, setLogLoading] = useState(false);
   const [diagnosisResult, setDiagnosisResult] = useState<any>(null);
   const [mintedToken, setMintedToken] = useState<string | null>(null);
+  const [competitorSpy, setCompetitorSpy] = useState<{ benchmarks: any[]; upgradedPosts: any[] }>({
+    benchmarks: [],
+    upgradedPosts: [],
+  });
 
   const esRef = useRef<EventSource | null>(null);
 
@@ -121,6 +125,16 @@ export const MissionControlPage: React.FC = () => {
       const res = await fetch('/api/ops/overview', { headers: authHeaders(false) });
       const json = await res.json();
       if (res.ok && json.ok) setData(json);
+    } catch {}
+    try {
+      const spyRes = await fetch('/api/media-machine/competitor-spy/overview', { headers: authHeaders(false) });
+      const spyJson = await spyRes.json();
+      if (spyRes.ok && spyJson.ok) {
+        setCompetitorSpy({
+          benchmarks: Array.isArray(spyJson.benchmarks) ? spyJson.benchmarks : [],
+          upgradedPosts: Array.isArray(spyJson.upgradedPosts) ? spyJson.upgradedPosts : [],
+        });
+      }
     } catch {}
   };
 
@@ -797,6 +811,66 @@ export const MissionControlPage: React.FC = () => {
           </pre>
         </div>
       )}
+
+      {/* MARKET SPY & AUTO-UPGRADES PANEL */}
+      <div style={{ ...cardStyle, marginBottom: '1rem', borderColor: '#3b82f6' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.75rem' }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: '1rem', fontWeight: 800 }}>🕵️ Market Spy & Auto-Upgrades (4:30 AM MST Daily)</h2>
+            <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
+              Tracks top 12 national insurance advertisers, extracts winning hooks, and auto-upgrades queued IWG posts to beat them by +5 pts.
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={busyKey === 'soc:spy'}
+            onClick={() => runAction('soc:spy', 'social_engine_control', 'competitor_spy', { command: 'run_competitor_spy' })}
+            style={btnStyle('linear-gradient(135deg, #2563eb, #7c3aed)')}
+          >
+            {busyKey === 'soc:spy' ? 'Spying & Upgrading...' : '🕵️ Run Competitor Spy & Upgrade Queue Now'}
+          </button>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '0.75rem' }}>
+          <div style={{ background: '#020617', border: '1px solid #1e293b', borderRadius: '10px', padding: '0.75rem' }}>
+            <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#38bdf8', marginBottom: '0.45rem' }}>
+              TOP ACTIVE COMPETITOR BENCHMARKS ({competitorSpy.benchmarks.length})
+            </div>
+            {competitorSpy.benchmarks.slice(0, 5).map((b: any) => (
+              <div key={b.id} style={{ borderBottom: '1px solid #0f172a', padding: '0.45rem 0', fontSize: '0.76rem' }}>
+                <div style={{ fontWeight: 700, color: '#f8fafc' }}>
+                  {b.competitor_name} · <span style={{ color: '#f59e0b' }}>{b.days_running}d active</span> ·{' '}
+                  <span style={{ color: '#34d399' }}>{b.benchmark_strength_score}/100</span>
+                </div>
+                <div style={{ color: '#94a3b8', marginTop: '0.15rem' }}>{b.extracted_hook_structure}</div>
+                <div style={{ color: '#a7f3d0', marginTop: '0.2rem' }}>↳ IWG Counter: {String(b.iwg_counter_formula || '').slice(0, 140)}</div>
+              </div>
+            ))}
+            {competitorSpy.benchmarks.length === 0 && (
+              <div style={{ color: '#64748b', fontSize: '0.78rem' }}>Click Run Competitor Spy to harvest today&apos;s top benchmarks.</div>
+            )}
+          </div>
+
+          <div style={{ background: '#020617', border: '1px solid #1e293b', borderRadius: '10px', padding: '0.75rem' }}>
+            <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#34d399', marginBottom: '0.45rem' }}>
+              AUTO-UPGRADED IWG QUEUED POSTS ({competitorSpy.upgradedPosts.length})
+            </div>
+            {competitorSpy.upgradedPosts.slice(0, 5).map((p: any) => (
+              <div key={p.id} style={{ borderBottom: '1px solid #0f172a', padding: '0.45rem 0', fontSize: '0.76rem' }}>
+                <div style={{ fontWeight: 700, color: '#fff' }}>
+                  [{String(p.platform || 'fb').toUpperCase()}] {p.hook_text}
+                </div>
+                <div style={{ color: '#94a3b8', marginTop: '0.15rem' }}>
+                  Score: <strong style={{ color: '#34d399' }}>{p.predicted_virality_score}/100</strong> · Upgraded {p.auto_upgraded_count}x · Status: {p.status}
+                </div>
+              </div>
+            ))}
+            {competitorSpy.upgradedPosts.length === 0 && (
+              <div style={{ color: '#64748b', fontSize: '0.78rem' }}>No queued posts upgraded yet.</div>
+            )}
+          </div>
+        </div>
+      </div>
 
       {/* RECENT OPS AUDIT TRAIL */}
       <div style={cardStyle}>

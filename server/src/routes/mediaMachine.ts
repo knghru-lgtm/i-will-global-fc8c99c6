@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getInclusiveSeniorLibrarySummary } from '../../../src/media-engine/studio/seniorAssetLibrary.ts';
 import { backfillExistingMediaDirectory, verifyAndBurn } from '../../../src/media-engine/uniquenessGuard.ts';
+import { runCompetitorSpyAndAutoUpgrade, getCompetitorSpyOverview } from '../../../src/media-engine/competitorSpy.ts';
 import { repoRoot } from '../config.ts';
 
 export const mediaMachineRouter = Router();
@@ -75,6 +76,27 @@ mediaMachineRouter.get('/overview', async (_req: Request, res: Response) => {
         },
       },
     });
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+
+mediaMachineRouter.get('/competitor-spy/overview', async (_req: Request, res: Response) => {
+  try {
+    return res.json(await getCompetitorSpyOverview());
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+
+mediaMachineRouter.post('/competitor-spy/run', async (req: Request, res: Response) => {
+  try {
+    const maxQueueUpgrades = Number(req.body?.maxQueueUpgrades || 2);
+    const result = await runCompetitorSpyAndAutoUpgrade({
+      upgradeQueuedPosts: req.body?.upgradeQueuedPosts !== false,
+      maxQueueUpgrades,
+    });
+    return res.json(result);
   } catch (err: any) {
     return res.status(500).json({ ok: false, error: err?.message || String(err) });
   }

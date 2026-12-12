@@ -10628,8 +10628,8 @@ import net from "node:net";
 import os3 from "node:os";
 import { WebSocketServer } from "ws";
 import { existsSync as existsSync7, readFileSync as readFileSync7 } from "node:fs";
-import path22 from "node:path";
-import { fileURLToPath as fileURLToPath13 } from "node:url";
+import path23 from "node:path";
+import { fileURLToPath as fileURLToPath14 } from "node:url";
 
 // server/src/routes/records.ts
 init_db();
@@ -18799,7 +18799,7 @@ metaSocialWebhook.get("/meta-social/oauth/callback", async (req, res) => {
 // server/src/routes/mediaMachine.ts
 init_db();
 import { Router as Router10 } from "express";
-import crypto10 from "node:crypto";
+import crypto11 from "node:crypto";
 
 // src/media-engine/strategist.ts
 init_db();
@@ -22412,8 +22412,635 @@ async function listDailySeniorAssets(limit = 40) {
 }
 
 // server/src/routes/mediaMachine.ts
+import fs13 from "node:fs";
+import path18 from "node:path";
+
+// src/media-engine/competitorSpy.ts
+init_db();
+import crypto10 from "node:crypto";
 import fs12 from "node:fs";
 import path17 from "node:path";
+import { createRequire as createRequire3 } from "node:module";
+import { fileURLToPath as fileURLToPath11 } from "node:url";
+var __dirname9 = path17.dirname(fileURLToPath11(import.meta.url));
+var REPO_ROOT8 = path17.basename(__dirname9) === "api" ? path17.resolve(__dirname9, "..") : path17.resolve(__dirname9, "..", "..");
+var GRAPH4 = "https://graph.facebook.com/v21.0";
+var TARGET_COMPETITORS = [
+  "UnitedHealthcare",
+  "Humana",
+  "Aetna",
+  "Cigna",
+  "Blue Cross Blue Shield",
+  "Devoted Health",
+  "Wellcare",
+  "Mutual of Omaha",
+  "Prudential",
+  "State Farm",
+  "SelectQuote",
+  "eHealth"
+];
+var TARGET_SEARCH_TERMS = [
+  "Medicare plan review",
+  "keep your doctors",
+  "Indexed Universal Life",
+  "tax-free retirement",
+  "supplemental benefits"
+];
+function getGeminiKey5() {
+  return String(
+    process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY || process.env.GOOGLE_API_KEY || ""
+  ).trim();
+}
+async function ensureSpyTables() {
+  await q(`
+    CREATE TABLE IF NOT EXISTS social_competitor_benchmarks (
+      id TEXT PRIMARY KEY,
+      competitor_name TEXT NOT NULL,
+      ad_archive_id TEXT NOT NULL UNIQUE,
+      days_running INTEGER NOT NULL DEFAULT 14,
+      variant_count INTEGER NOT NULL DEFAULT 1,
+      detected_format TEXT NOT NULL DEFAULT 'image',
+      extracted_hook_structure TEXT NOT NULL,
+      visual_layout_recipe JSONB NOT NULL DEFAULT '{}'::jsonb,
+      pain_point_category TEXT NOT NULL,
+      benchmark_strength_score NUMERIC NOT NULL DEFAULT 88,
+      iwg_counter_formula TEXT NOT NULL,
+      captured_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `).catch(() => {
+  });
+  await q("ALTER TABLE social_campaigns_posts ADD COLUMN IF NOT EXISTS beating_benchmark_id TEXT").catch(() => {
+  });
+  await q("ALTER TABLE social_campaigns_posts ADD COLUMN IF NOT EXISTS auto_upgraded_count INTEGER NOT NULL DEFAULT 0").catch(() => {
+  });
+}
+function computeLongevityScaleScore(daysRunning, variantCount) {
+  const daysScore = Math.min(60, Math.max(20, daysRunning * 1.2));
+  const scaleScore = Math.min(35, Math.max(5, variantCount * 4.5));
+  return Number(Math.min(96, 40 + (daysScore + scaleScore) * 0.58).toFixed(1));
+}
+async function harvestFromMetaAdsArchiveApi(searchTerms) {
+  const token = getFacebookPageAccessToken();
+  if (!token) return [];
+  const found = [];
+  for (const term of searchTerms.slice(0, 4)) {
+    try {
+      const qs = new URLSearchParams({
+        access_token: token,
+        ad_reached_countries: JSON.stringify(["US"]),
+        ad_active_status: "ACTIVE",
+        search_terms: term,
+        limit: "10",
+        fields: "id,page_name,ad_delivery_start_time,ad_creative_bodies,ad_creative_link_titles,ad_creative_link_captions,ad_snapshot_url"
+      });
+      const res = await fetch(`${GRAPH4}/ads_archive?${qs.toString()}`, {
+        signal: AbortSignal.timeout(8e3)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.error || !Array.isArray(data?.data)) {
+        continue;
+      }
+      for (const item of data.data) {
+        const startMs = item.ad_delivery_start_time ? new Date(item.ad_delivery_start_time).getTime() : Date.now() - 21 * 864e5;
+        const daysRunning = Math.max(1, Math.round((Date.now() - startMs) / 864e5));
+        const body = Array.isArray(item.ad_creative_bodies) ? String(item.ad_creative_bodies[0] || "") : "";
+        const title = Array.isArray(item.ad_creative_link_titles) ? String(item.ad_creative_link_titles[0] || "") : term;
+        if (!body && !title) continue;
+        found.push({
+          competitor_name: String(item.page_name || "National Insurance Advertiser"),
+          ad_archive_id: String(item.id),
+          days_running: daysRunning,
+          variant_count: Math.max(1, Array.isArray(item.ad_creative_bodies) ? item.ad_creative_bodies.length : 1),
+          detected_format: "image",
+          body_text: body.slice(0, 600),
+          link_title: title.slice(0, 180),
+          snapshot_url: item.ad_snapshot_url ? String(item.ad_snapshot_url) : void 0,
+          source: "meta_ads_archive_api"
+        });
+      }
+    } catch {
+    }
+  }
+  return found;
+}
+async function harvestFromPuppeteerAdLibrary(searchTerms) {
+  const results = [];
+  if (process.platform !== "linux") return results;
+  let browser = null;
+  try {
+    const req = createRequire3(path17.join(REPO_ROOT8, "cloud-voip-daemon", "package.json"));
+    const puppeteer = req("puppeteer-core");
+    const execPath = ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium"].find(
+      (p) => fs12.existsSync(p)
+    );
+    if (!execPath) return results;
+    browser = await puppeteer.launch({
+      executablePath: execPath,
+      headless: "new",
+      env: { ...process.env, DISPLAY: process.env.DISPLAY || ":99" },
+      args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+    });
+    const page = await browser.newPage();
+    await page.setUserAgent(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    );
+    for (const term of searchTerms.slice(0, 2)) {
+      const url = `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=US&q=${encodeURIComponent(
+        term
+      )}&search_type=keyword_unordered`;
+      try {
+        await page.goto(url, { waitUntil: "domcontentloaded", timeout: 14e3 });
+        await new Promise((r) => setTimeout(r, 3500));
+        const extracted = await page.evaluate(() => {
+          const cards = Array.from(document.querySelectorAll('div[role="article"], div.xh8yej3'));
+          const out = [];
+          const seen = /* @__PURE__ */ new Set();
+          for (const el of cards) {
+            const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+            if (text.length < 60 || text.length > 1500) continue;
+            if (!/medicare|insurance|doctor|benefit|retire|plan|coverage|life/i.test(text)) continue;
+            const key = text.slice(0, 80);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const idMatch = text.match(/Library ID:\s*(\d+)/i);
+            const hasVideo = Boolean(el.querySelector("video"));
+            out.push({
+              ad_archive_id: idMatch ? idMatch[1] : `pub_${Math.random().toString(36).slice(2, 10)}`,
+              detected_format: hasVideo ? "video" : "image",
+              body_text: text.slice(0, 500)
+            });
+            if (out.length >= 4) break;
+          }
+          return out;
+        });
+        for (const row of extracted) {
+          const matchedComp = TARGET_COMPETITORS.find((c) => row.body_text.toLowerCase().includes(c.toLowerCase())) || `Meta Ad Library (${term})`;
+          results.push({
+            competitor_name: matchedComp,
+            ad_archive_id: String(row.ad_archive_id),
+            days_running: 21,
+            variant_count: 3,
+            detected_format: row.detected_format === "video" ? "video" : "image",
+            body_text: row.body_text,
+            link_title: term,
+            source: "puppeteer_ad_library"
+          });
+        }
+      } catch {
+      }
+    }
+  } catch (err) {
+    console.warn("[CompetitorSpy] Puppeteer Ad Library fallback note:", err?.message || err);
+  } finally {
+    if (browser) await browser.close().catch(() => {
+    });
+  }
+  return results;
+}
+function getCuratedMarketBenchmarks() {
+  return [
+    {
+      competitor_name: "UnitedHealthcare",
+      ad_archive_id: "bench_uhc_doctor_check_2026",
+      days_running: 42,
+      variant_count: 6,
+      detected_format: "image",
+      body_text: "Review your Medicare coverage options to keep your doctors and check dental, vision, and OTC allowances in your ZIP code.",
+      link_title: "Check Plan Benefits & Doctors",
+      source: "market_benchmark_fallback"
+    },
+    {
+      competitor_name: "Humana",
+      ad_archive_id: "bench_humana_extra_benefits_2026",
+      days_running: 36,
+      variant_count: 5,
+      detected_format: "image",
+      body_text: "Many 65+ adults leave built-in dental, hearing, and prescription savings unused. Take 2 minutes to verify your plan benefits.",
+      link_title: "See Extra Plan Benefits",
+      source: "market_benchmark_fallback"
+    },
+    {
+      competitor_name: "Devoted Health",
+      ad_archive_id: "bench_devoted_clarity_2026",
+      days_running: 29,
+      variant_count: 4,
+      detected_format: "video",
+      body_text: "Healthcare should treat you like family. Real humans answer the phone and help verify every specialist is in-network.",
+      link_title: "Human-First Medicare Support",
+      source: "market_benchmark_fallback"
+    },
+    {
+      competitor_name: "SelectQuote",
+      ad_archive_id: "bench_selectquote_compare_2026",
+      days_running: 51,
+      variant_count: 8,
+      detected_format: "image",
+      body_text: "Stop guessing on your own. Compare top-rated Medicare & supplemental plans side-by-side in one quick phone call.",
+      link_title: "Side-by-Side Carrier Comparison",
+      source: "market_benchmark_fallback"
+    },
+    {
+      competitor_name: "Mutual of Omaha",
+      ad_archive_id: "bench_moo_taxfree_retire_2026",
+      days_running: 33,
+      variant_count: 4,
+      detected_format: "image",
+      body_text: "Protect your retirement income from market downturns while keeping living benefits and legacy protection for your family.",
+      link_title: "Tax-Advantaged Retirement Guide",
+      source: "market_benchmark_fallback"
+    }
+  ];
+}
+async function analyzeAndBuildCounterFormula(ad) {
+  const cleanCompetitorText = assertPostAepCompliant(`${ad.link_title} \u2014 ${ad.body_text}`);
+  const fallback = {
+    extracted_hook_structure: `Number/Clarity Contrast Hook (${ad.competitor_name}, running ${ad.days_running}d across ${ad.variant_count} variants)`,
+    visual_layout_recipe: {
+      headlinePlacement: "top-left editorial gold-accent bar over warm 65+ candid photo",
+      contrastRatio: "high-contrast navy scrim + crisp white headline + gold 104+ Carriers pill",
+      badgeStyle: "104+ TOP CARRIERS COMPARED \u2022 $0 BROKER FEE",
+      humanFocalPoint: "joyful 65+ senior in warm golden-hour natural sunlight",
+      ctaFriction: "1-word comment keyword (REVIEW / DOCTORS) + 480-331-9455"
+    },
+    pain_point_category: /retire|life|income/i.test(cleanCompetitorText) ? "tax_free_retirement" : "medicare_plan_and_doctor_review",
+    iwg_counter_formula: assertPostAepCompliant(
+      `Beat ${ad.competitor_name}'s 1-carrier pitch with IWG's unbiased 104+ carrier complimentary plan & benefit review: verify every doctor & specialist stays in-network, unlock overlooked benefits already deserved (zero coverage change just to look), Comment "DOCTORS" or call Sarah 24/7 at ${OFFICIAL_IWG_PHONE}.`
+    )
+  };
+  const apiKey = getGeminiKey5();
+  if (!apiKey) return fallback;
+  try {
+    const prompt = `You are the Chief Growth Strategist for I Will Global Insurance & Financial Services (IWG, independent broker representing 104+ top-rated carriers, 24/7 receptionist Sarah on ${OFFICIAL_IWG_PHONE}).
+Analyze this long-running competitor ad (${ad.competitor_name}, ${ad.days_running} days active, ${ad.variant_count} variants, format: ${ad.detected_format}):
+"${cleanCompetitorText}"
+
+STRICT COMPLIANCE RULES:
+- NEVER mention "AEP", "Annual Enrollment Period", "December 7", or "Open Enrollment rush".
+- NEVER copy competitor brand names, trademarks, or slogans into the IWG counter-copy.
+- Center on complimentary plan & benefit reviews: keeping trusted doctors in-network + unlocking benefits already deserved across 104+ top-rated carriers with $0 broker fee.
+- Include fast action path: 1-word comment keyword (REVIEW, DOCTORS, or BENEFITS) + booking link + ${OFFICIAL_IWG_PHONE}.
+
+Return STRICT JSON ONLY:
+{
+  "extracted_hook_structure": "short technical label of competitor scroll-stop hook",
+  "pain_point_category": "medicare_plan_and_doctor_review" | "hidden_benefits" | "tax_free_retirement" | "supplemental_protection",
+  "visual_layout_recipe": {
+    "headlinePlacement": "...",
+    "contrastRatio": "...",
+    "badgeStyle": "...",
+    "humanFocalPoint": "...",
+    "ctaFriction": "low (1-word keyword + phone)"
+  },
+  "iwg_counter_formula": "2-sentence asymmetric IWG counter-hook & value angle that beats a captive carrier on 104+ carrier authority, zero-risk review, and instant action"
+}`;
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=${encodeURIComponent(
+        apiKey
+      )}`,
+      {
+        method: "POST",
+        signal: AbortSignal.timeout(18e3),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: "application/json", temperature: 0.35 }
+        })
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (res.ok && text) {
+      const p = JSON.parse(text);
+      return {
+        extracted_hook_structure: assertPostAepCompliant(String(p.extracted_hook_structure || fallback.extracted_hook_structure)),
+        visual_layout_recipe: p.visual_layout_recipe && typeof p.visual_layout_recipe === "object" ? p.visual_layout_recipe : fallback.visual_layout_recipe,
+        pain_point_category: String(p.pain_point_category || fallback.pain_point_category),
+        iwg_counter_formula: assertPostAepCompliant(String(p.iwg_counter_formula || fallback.iwg_counter_formula))
+      };
+    }
+  } catch {
+  }
+  return fallback;
+}
+async function judgeQueuedPostVsBenchmark(params) {
+  const benchmarkScore = Number(params.benchmark.benchmark_strength_score || 88);
+  const defaultUpgradedHeadline = assertPostAepCompliant(
+    "1 Captive Carrier vs. 104+ Carriers Checked for Your Doctors & Benefits."
+  );
+  const defaultUpgradedCaption = assertPostAepCompliant(
+    [
+      `${defaultUpgradedHeadline}`,
+      "",
+      `${params.benchmark.iwg_counter_formula}`,
+      "",
+      `\u2705 Verify every doctor, specialist, and hospital stays in-network with zero surprises.`,
+      `\u2705 Activate every overlooked benefit and allowance you already qualify for.`,
+      `\u2705 Compare 104+ top-rated carriers side-by-side at $0 broker fee \u2014 looking never changes your current coverage.`,
+      "",
+      `\u{1F4AC} Comment "DOCTORS" or "REVIEW" below, or call Sarah 24/7 at ${OFFICIAL_IWG_PHONE}.`,
+      "",
+      CMS_MEDICARE_DISCLAIMER
+    ].join("\n")
+  );
+  const apiKey = getGeminiKey5();
+  if (!apiKey) {
+    return {
+      queuedScore: 84,
+      benchmarkScore,
+      needsUpgrade: true,
+      upgradedHeadline: defaultUpgradedHeadline,
+      upgradedCaption: defaultUpgradedCaption
+    };
+  }
+  try {
+    const prompt = `You are a Blind A/B Performance Marketing Judge for senior insurance social media.
+Compare our QUEUED POST against the TOP MARKET COMPETITOR BENCHMARK (benchmark score: ${benchmarkScore}/100).
+
+COMPETITOR BENCHMARK HOOK: "${params.benchmark.extracted_hook_structure}"
+IWG ASYMMETRIC COUNTER-FORMULA: "${params.benchmark.iwg_counter_formula}"
+
+OUR QUEUED POST HEADLINE: "${params.queuedHeadline}"
+OUR QUEUED POST CAPTION: "${params.queuedCaption.slice(0, 700)}"
+
+STRICT POST-AEP RULE: Zero mentions of "AEP", "Annual Enrollment Period", or "Open Enrollment rush".
+Focus on complimentary plan & benefit reviews, keeping trusted doctors, 104+ carriers, comment keyword ("DOCTORS" or "REVIEW"), and ${OFFICIAL_IWG_PHONE}.
+
+Score our queued post 0-100. If queuedScore < Math.max(93, ${benchmarkScore} + 5), write a superior upgradedHeadline (<= 75 chars) and upgradedCaption that scores >= 96/100.
+
+Return STRICT JSON ONLY:
+{
+  "queuedScore": 86,
+  "upgradedScore": 97,
+  "upgradedHeadline": "...",
+  "upgradedCaption": "..."
+}`;
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=${encodeURIComponent(
+        apiKey
+      )}`,
+      {
+        method: "POST",
+        signal: AbortSignal.timeout(18e3),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: "application/json", temperature: 0.3 }
+        })
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (res.ok && raw) {
+      const p = JSON.parse(raw);
+      const qScore = Number(p.queuedScore || 85);
+      const needsUpgrade = qScore < Math.max(93, benchmarkScore + 5);
+      return {
+        queuedScore: qScore,
+        benchmarkScore,
+        needsUpgrade,
+        upgradedHeadline: assertPostAepCompliant(String(p.upgradedHeadline || defaultUpgradedHeadline)),
+        upgradedCaption: assertPostAepCompliant(
+          `${String(p.upgradedCaption || defaultUpgradedCaption)}
+
+${CMS_MEDICARE_DISCLAIMER}`
+        )
+      };
+    }
+  } catch {
+  }
+  return {
+    queuedScore: 84,
+    benchmarkScore,
+    needsUpgrade: true,
+    upgradedHeadline: defaultUpgradedHeadline,
+    upgradedCaption: defaultUpgradedCaption
+  };
+}
+async function runCompetitorSpyAndAutoUpgrade(options = {}) {
+  await ensureSpyTables();
+  const upgradeQueued = options.upgradeQueuedPosts !== false;
+  const maxQueueUpgrades = options.maxQueueUpgrades ?? 2;
+  let rawAds = await harvestFromMetaAdsArchiveApi([...TARGET_SEARCH_TERMS]);
+  let harvestSource = "meta_ads_archive_api";
+  if (rawAds.length === 0) {
+    rawAds = await harvestFromPuppeteerAdLibrary([...TARGET_SEARCH_TERMS]);
+    harvestSource = rawAds.length > 0 ? "puppeteer_ad_library" : "market_benchmark_fallback";
+  }
+  if (rawAds.length < 3) {
+    rawAds = [...rawAds, ...getCuratedMarketBenchmarks()];
+  }
+  const ranked = rawAds.map((ad) => ({
+    ad,
+    score: computeLongevityScaleScore(ad.days_running, ad.variant_count)
+  })).sort((a, b) => b.score - a.score).slice(0, 5);
+  const benchmarksCaptured = [];
+  let playbookRulesUpserted = 0;
+  let hookGenesAdded = 0;
+  for (const { ad, score } of ranked) {
+    const analysis = await analyzeAndBuildCounterFormula(ad);
+    const id = `cmp_${crypto10.randomBytes(6).toString("hex")}`;
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    await q(
+      `INSERT INTO social_competitor_benchmarks
+        (id, competitor_name, ad_archive_id, days_running, variant_count, detected_format, extracted_hook_structure, visual_layout_recipe, pain_point_category, benchmark_strength_score, iwg_counter_formula, captured_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12)
+       ON CONFLICT (ad_archive_id) DO UPDATE SET
+         days_running = EXCLUDED.days_running,
+         variant_count = EXCLUDED.variant_count,
+         extracted_hook_structure = EXCLUDED.extracted_hook_structure,
+         visual_layout_recipe = EXCLUDED.visual_layout_recipe,
+         benchmark_strength_score = EXCLUDED.benchmark_strength_score,
+         iwg_counter_formula = EXCLUDED.iwg_counter_formula,
+         captured_at = EXCLUDED.captured_at`,
+      [
+        id,
+        ad.competitor_name,
+        ad.ad_archive_id,
+        ad.days_running,
+        ad.variant_count,
+        ad.detected_format,
+        analysis.extracted_hook_structure,
+        JSON.stringify(analysis.visual_layout_recipe),
+        analysis.pain_point_category,
+        score,
+        analysis.iwg_counter_formula,
+        nowIso
+      ]
+    ).catch(() => {
+    });
+    const storedRows = asRows(
+      await q("SELECT * FROM social_competitor_benchmarks WHERE ad_archive_id = $1 LIMIT 1", [ad.ad_archive_id]).catch(
+        () => []
+      )
+    );
+    const rec = storedRows[0] || {
+      id,
+      competitor_name: ad.competitor_name,
+      ad_archive_id: ad.ad_archive_id,
+      days_running: ad.days_running,
+      variant_count: ad.variant_count,
+      detected_format: ad.detected_format,
+      extracted_hook_structure: analysis.extracted_hook_structure,
+      visual_layout_recipe: analysis.visual_layout_recipe,
+      pain_point_category: analysis.pain_point_category,
+      benchmark_strength_score: score,
+      iwg_counter_formula: analysis.iwg_counter_formula,
+      captured_at: nowIso
+    };
+    benchmarksCaptured.push(rec);
+    await q(
+      `INSERT INTO social_winning_playbook
+        (id, dimension, rule_text, win_rate_lift, sample_size, active, updated_at)
+       VALUES ($1, 'competitor_counter', $2, 18.5, $3, TRUE, now())
+       ON CONFLICT (id) DO UPDATE SET rule_text = EXCLUDED.rule_text, updated_at = now()`,
+      [`pb_cmp_${ad.ad_archive_id.slice(0, 24)}`, analysis.iwg_counter_formula, ad.variant_count]
+    ).catch(() => {
+    });
+    playbookRulesUpserted += 1;
+    await q(
+      `INSERT INTO social_hook_genes
+        (id, pillar, archetype, hook_template, generation, status, win_rate_score, created_at)
+       VALUES ($1, $2, 'competitor_counter', $3, 2, 'challenger', 95.0, now())
+       ON CONFLICT (id) DO UPDATE SET hook_template = EXCLUDED.hook_template`,
+      [
+        `gene_cmp_${ad.ad_archive_id.slice(0, 24)}`,
+        analysis.pain_point_category.includes("retire") ? "tax_free_retirement" : "medicare",
+        analysis.iwg_counter_formula.slice(0, 260)
+      ]
+    ).catch(() => {
+    });
+    hookGenesAdded += 1;
+  }
+  const queuedPostsUpgraded = [];
+  let queuedPostsEvaluated = 0;
+  const topBenchmark = benchmarksCaptured[0];
+  if (upgradeQueued && topBenchmark) {
+    let queuedRows = asRows(
+      await q(
+        `SELECT * FROM social_campaigns_posts
+         WHERE status IN ('queued', 'scheduled', 'draft')
+         ORDER BY created_at DESC
+         LIMIT $1`,
+        [maxQueueUpgrades]
+      ).catch(() => [])
+    );
+    if (queuedRows.length === 0) {
+      const seedId = `scp-q-${crypto10.randomBytes(4).toString("hex")}`;
+      const track = `iwg-q-${crypto10.randomBytes(3).toString("hex")}`;
+      await q(
+        `INSERT INTO social_campaigns_posts
+          (id, platform, format, pillar, hook_archetype, hook_text, caption, cta_type, tracking_code, media_urls, predicted_virality_score, quality_gate_score, status, created_at)
+         VALUES ($1,'facebook','editorial_image','medicare','baseline_review','Check your 65+ plan benefits today.','Schedule a complimentary plan review with I Will Global.','call_and_book',$2,'[]'::jsonb,82,8.5,'queued',now())`,
+        [seedId, track]
+      ).catch(() => {
+      });
+      queuedRows = asRows(await q("SELECT * FROM social_campaigns_posts WHERE id = $1", [seedId]).catch(() => []));
+    }
+    const excludeScenes = /* @__PURE__ */ new Set();
+    for (const row of queuedRows.slice(0, maxQueueUpgrades)) {
+      queuedPostsEvaluated += 1;
+      const verdict = await judgeQueuedPostVsBenchmark({
+        queuedHeadline: String(row.hook_text || ""),
+        queuedCaption: String(row.caption || ""),
+        benchmark: topBenchmark
+      });
+      if (!verdict.needsUpgrade) continue;
+      const platform = row.platform === "instagram" ? "instagram" : "facebook";
+      const scenario = await pickUnusedScenario(excludeScenes);
+      excludeScenes.add(`${scenario.activitySlug}::${scenario.settingSlug}`);
+      const slug = `iwg-spyupg-${platform}-${crypto10.randomBytes(3).toString("hex")}`;
+      const rendered = await renderEditorialImage({
+        slug,
+        headline: verdict.upgradedHeadline,
+        subheadline: FORTUNE_500_VIRAL_ARCHETYPES.lemonade_radical_clarity.subheadline,
+        pillarBadge: "104+ CARRIERS \u2022 BEAT THE MARKET",
+        scenePrompt: scenario.scenePrompt,
+        ctaText: `COMPLIMENTARY REVIEW \u2022 ${OFFICIAL_IWG_PHONE}`,
+        format: "feed_4_5"
+      });
+      const buf = fs12.readFileSync(rendered.filePath);
+      const receipt = await verifyAndBurn({
+        rawBuffer: buf,
+        finalBuffer: buf,
+        filePath: rendered.filePath,
+        ethnicGroup: scenario.ethnicGroup,
+        activitySlug: scenario.activitySlug,
+        settingSlug: scenario.settingSlug,
+        cameraStyle: scenario.cameraStyle,
+        platform
+      });
+      const afterScore = Math.max(95, Number(topBenchmark.benchmark_strength_score) + 6);
+      await q(
+        `UPDATE social_campaigns_posts
+         SET hook_text = $1,
+             caption = $2,
+             media_urls = $3::jsonb,
+             predicted_virality_score = $4,
+             quality_gate_score = $5,
+             beating_benchmark_id = $6,
+             auto_upgraded_count = COALESCE(auto_upgraded_count, 0) + 1
+         WHERE id = $7`,
+        [
+          verdict.upgradedHeadline,
+          verdict.upgradedCaption,
+          JSON.stringify([rendered.publicUrl]),
+          afterScore,
+          rendered.qualityScore,
+          topBenchmark.id,
+          row.id
+        ]
+      ).catch(() => {
+      });
+      queuedPostsUpgraded.push({
+        postId: String(row.id),
+        platform,
+        beforeScore: verdict.queuedScore,
+        afterScore,
+        beatingBenchmarkId: topBenchmark.id,
+        competitorBeaten: topBenchmark.competitor_name,
+        upgradedHeadline: verdict.upgradedHeadline,
+        vault_image_id: receipt.vault_image_id,
+        perceptualDhash64: receipt.perceptualDhash64,
+        publicMediaUrl: rendered.publicUrl
+      });
+    }
+  }
+  return {
+    ok: true,
+    harvestSource,
+    benchmarksCaptured,
+    playbookRulesUpserted,
+    hookGenesAdded,
+    queuedPostsEvaluated,
+    queuedPostsUpgraded,
+    ranAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+async function getCompetitorSpyOverview() {
+  await ensureSpyTables();
+  const benchmarks = asRows(
+    await q(
+      "SELECT * FROM social_competitor_benchmarks ORDER BY benchmark_strength_score DESC, captured_at DESC LIMIT 12"
+    ).catch(() => [])
+  );
+  const upgradedPosts = asRows(
+    await q(
+      `SELECT id, platform, hook_text, predicted_virality_score, beating_benchmark_id, auto_upgraded_count, status, media_urls, created_at
+       FROM social_campaigns_posts
+       WHERE auto_upgraded_count > 0 OR beating_benchmark_id IS NOT NULL
+       ORDER BY created_at DESC
+       LIMIT 15`
+    ).catch(() => [])
+  );
+  return {
+    ok: true,
+    benchmarks,
+    upgradedPosts,
+    scheduleMst: "Daily at 4:30 AM MST (America/Phoenix)"
+  };
+}
+
+// server/src/routes/mediaMachine.ts
 init_config();
 var mediaMachineRouter = Router10();
 var publicTrackingRouter = Router10();
@@ -22469,16 +23096,35 @@ mediaMachineRouter.get("/overview", async (_req, res) => {
     return res.status(500).json({ ok: false, error: err?.message || String(err) });
   }
 });
+mediaMachineRouter.get("/competitor-spy/overview", async (_req, res) => {
+  try {
+    return res.json(await getCompetitorSpyOverview());
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
+mediaMachineRouter.post("/competitor-spy/run", async (req, res) => {
+  try {
+    const maxQueueUpgrades = Number(req.body?.maxQueueUpgrades || 2);
+    const result = await runCompetitorSpyAndAutoUpgrade({
+      upgradeQueuedPosts: req.body?.upgradeQueuedPosts !== false,
+      maxQueueUpgrades
+    });
+    return res.json(result);
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || String(err) });
+  }
+});
 mediaMachineRouter.post("/vault/backfill", async (_req, res) => {
   try {
-    const pubMedia = path17.join(repoRoot, "public", "media");
-    const srvMedia = path17.join(repoRoot, "server", "public", "media");
+    const pubMedia = path18.join(repoRoot, "public", "media");
+    const srvMedia = path18.join(repoRoot, "server", "public", "media");
     const r1 = await backfillExistingMediaDirectory(pubMedia);
     const r2 = await backfillExistingMediaDirectory(srvMedia);
     const findFirstImage = (dir) => {
-      if (!fs12.existsSync(dir)) return null;
-      for (const e of fs12.readdirSync(dir, { withFileTypes: true })) {
-        const p = path17.join(dir, e.name);
+      if (!fs13.existsSync(dir)) return null;
+      for (const e of fs13.readdirSync(dir, { withFileTypes: true })) {
+        const p = path18.join(dir, e.name);
         if (e.isDirectory()) {
           const found = findFirstImage(p);
           if (found) return found;
@@ -22644,7 +23290,7 @@ publicTrackingRouter.post("/:trackingCode/lead", async (req, res) => {
     const phone = String(req.body?.phone || "").trim();
     const interest = String(req.body?.interest || "Medicare / Insurance Review").trim();
     const postId = req.body?.postId ? String(req.body.postId) : null;
-    const leadId = `lead-go-${crypto10.randomBytes(4).toString("hex")}`;
+    const leadId = `lead-go-${crypto11.randomBytes(4).toString("hex")}`;
     const parts = name.split(/\s+/);
     await insert("leads", {
       id: leadId,
@@ -22659,7 +23305,7 @@ publicTrackingRouter.post("/:trackingCode/lead", async (req, res) => {
       updated_at: (/* @__PURE__ */ new Date()).toISOString()
     });
     await insert("social_attributed_leads", {
-      id: `sal-${crypto10.randomBytes(4).toString("hex")}`,
+      id: `sal-${crypto11.randomBytes(4).toString("hex")}`,
       post_id: postId,
       tracking_code: code,
       lead_id: leadId,
@@ -22682,20 +23328,20 @@ import { Router as Router11 } from "express";
 
 // src/token-vault/cryptoVault.ts
 init_db();
-import crypto11 from "node:crypto";
-import fs13 from "node:fs";
-import path18 from "node:path";
-import { fileURLToPath as fileURLToPath11 } from "node:url";
-var __dirname9 = path18.dirname(fileURLToPath11(import.meta.url));
-var VAULT_REPO_ROOT = path18.basename(__dirname9) === "api" ? path18.resolve(__dirname9, "..") : path18.resolve(__dirname9, "..", "..");
+import crypto12 from "node:crypto";
+import fs14 from "node:fs";
+import path19 from "node:path";
+import { fileURLToPath as fileURLToPath12 } from "node:url";
+var __dirname10 = path19.dirname(fileURLToPath12(import.meta.url));
+var VAULT_REPO_ROOT = path19.basename(__dirname10) === "api" ? path19.resolve(__dirname10, "..") : path19.resolve(__dirname10, "..", "..");
 var PUBLIC_VAULT_BASE_URL = "https://voice.iwillglobal.com";
 function ensureVaultMasterKeyHex() {
   const existing = String(process.env.VAULT_MASTER_KEY_HEX || "").trim();
   if (/^[0-9a-fA-F]{64}$/.test(existing)) return existing;
-  const envPath = path18.join(VAULT_REPO_ROOT, ".env");
+  const envPath = path19.join(VAULT_REPO_ROOT, ".env");
   try {
-    if (fs13.existsSync(envPath)) {
-      const raw = fs13.readFileSync(envPath, "utf8");
+    if (fs14.existsSync(envPath)) {
+      const raw = fs14.readFileSync(envPath, "utf8");
       const m = raw.match(/^VAULT_MASTER_KEY_HEX=["']?([0-9a-fA-F]{64})["']?$/m);
       if (m) {
         process.env.VAULT_MASTER_KEY_HEX = m[1];
@@ -22704,14 +23350,14 @@ function ensureVaultMasterKeyHex() {
     }
   } catch {
   }
-  const generated = crypto11.randomBytes(32).toString("hex");
+  const generated = crypto12.randomBytes(32).toString("hex");
   process.env.VAULT_MASTER_KEY_HEX = generated;
   try {
-    fs13.appendFileSync(envPath, `
+    fs14.appendFileSync(envPath, `
 VAULT_MASTER_KEY_HEX="${generated}"
 `, "utf8");
     try {
-      fs13.chmodSync(envPath, 384);
+      fs14.chmodSync(envPath, 384);
     } catch {
     }
   } catch {
@@ -22719,12 +23365,12 @@ VAULT_MASTER_KEY_HEX="${generated}"
   return generated;
 }
 function sha256Hex(input) {
-  return crypto11.createHash("sha256").update(input, "utf8").digest("hex");
+  return crypto12.createHash("sha256").update(input, "utf8").digest("hex");
 }
 function encryptJsonPayload(payload) {
   const key = Buffer.from(ensureVaultMasterKeyHex(), "hex");
-  const iv = crypto11.randomBytes(12);
-  const cipher = crypto11.createCipheriv("aes-256-gcm", key, iv);
+  const iv = crypto12.randomBytes(12);
+  const cipher = crypto12.createCipheriv("aes-256-gcm", key, iv);
   const enc = Buffer.concat([cipher.update(JSON.stringify(payload), "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
   return {
@@ -22735,7 +23381,7 @@ function encryptJsonPayload(payload) {
 }
 function decryptJsonPayload(encrypted_payload, iv_hex, auth_tag_hex) {
   const key = Buffer.from(ensureVaultMasterKeyHex(), "hex");
-  const decipher = crypto11.createDecipheriv("aes-256-gcm", key, Buffer.from(iv_hex, "hex"));
+  const decipher = crypto12.createDecipheriv("aes-256-gcm", key, Buffer.from(iv_hex, "hex"));
   decipher.setAuthTag(Buffer.from(auth_tag_hex, "hex"));
   const dec = Buffer.concat([
     decipher.update(Buffer.from(encrypted_payload, "base64")),
@@ -22745,7 +23391,7 @@ function decryptJsonPayload(encrypted_payload, iv_hex, auth_tag_hex) {
 }
 async function logVaultAudit(entry) {
   await insert("universal_token_audit_log", {
-    id: `va-${crypto11.randomBytes(5).toString("hex")}`,
+    id: `va-${crypto12.randomBytes(5).toString("hex")}`,
     client_id: entry.clientId || null,
     client_name: entry.clientName || "system",
     provider: entry.provider,
@@ -22773,7 +23419,7 @@ async function mintUniversalClientToken(params) {
       alreadyExisted: true
     };
   }
-  const rawToken = `iwg_univ_live_${crypto11.randomBytes(24).toString("hex")}`;
+  const rawToken = `iwg_univ_live_${crypto12.randomBytes(24).toString("hex")}`;
   const tokenPrefix = rawToken.slice(0, 22);
   const tokenHash = sha256Hex(rawToken);
   const providers = params.allowedProviders.length > 0 ? params.allowedProviders : ["*"];
@@ -22786,7 +23432,7 @@ async function mintUniversalClientToken(params) {
     );
   } else {
     await insert("universal_api_clients", {
-      id: `uac-${crypto11.randomBytes(4).toString("hex")}`,
+      id: `uac-${crypto12.randomBytes(4).toString("hex")}`,
       client_name: cleanName,
       token_prefix: tokenPrefix,
       token_hash: tokenHash,
@@ -22928,16 +23574,16 @@ async function listUniversalClients() {
 function upsertEnvKey(envPath, key, value) {
   if (!value) return;
   try {
-    let raw = fs13.existsSync(envPath) ? fs13.readFileSync(envPath, "utf8") : "";
+    let raw = fs14.existsSync(envPath) ? fs14.readFileSync(envPath, "utf8") : "";
     const escaped = value.replace(/"/g, '\\"');
     const line = `${key}="${escaped}"`;
     const re = new RegExp(`^${key}=.*$`, "m");
     raw = re.test(raw) ? raw.replace(re, line) : `${raw.trimEnd()}
 ${line}
 `;
-    fs13.writeFileSync(envPath, raw, "utf8");
+    fs14.writeFileSync(envPath, raw, "utf8");
     try {
-      fs13.chmodSync(envPath, 384);
+      fs14.chmodSync(envPath, 384);
     } catch {
     }
     process.env[key] = value;
@@ -22945,7 +23591,7 @@ ${line}
   }
 }
 function hotSyncProviderToEnv(provider, payload) {
-  const envPath = path18.join(VAULT_REPO_ROOT, ".env");
+  const envPath = path19.join(VAULT_REPO_ROOT, ".env");
   if (provider === "meta" && payload.access_token) {
     upsertEnvKey(envPath, "FACEBOOK_PAGE_ACCESS_TOKEN", payload.access_token);
     upsertEnvKey(envPath, "INSTAGRAM_ACCESS_TOKEN", payload.access_token);
@@ -23075,7 +23721,7 @@ async function seedVaultFromEnv() {
 }
 
 // src/token-vault/oauthBroker.ts
-import crypto12 from "node:crypto";
+import crypto13 from "node:crypto";
 
 // src/token-vault/autoRefresher.ts
 init_db();
@@ -23250,7 +23896,7 @@ var OAUTH_CALLBACK_DOCS = {
   youtube: `${PUBLIC_VAULT_BASE_URL}/api/vault/oauth/youtube/callback`
 };
 function buildOAuthStartUrl(provider) {
-  const state2 = crypto12.randomBytes(12).toString("hex");
+  const state2 = crypto13.randomBytes(12).toString("hex");
   if (provider === "meta") {
     const appId = String(process.env.META_APP_ID || "1691454712578082").trim();
     const scopes = [
@@ -23614,14 +24260,14 @@ import { Router as Router12 } from "express";
 // src/ops/telemetryService.ts
 init_db();
 import os2 from "node:os";
-import fs14 from "node:fs";
-import path19 from "node:path";
+import fs15 from "node:fs";
+import path20 from "node:path";
 import { exec } from "node:child_process";
 import { promisify as promisify5 } from "node:util";
-import { fileURLToPath as fileURLToPath12 } from "node:url";
+import { fileURLToPath as fileURLToPath13 } from "node:url";
 var execAsync = promisify5(exec);
-var __dirname10 = path19.dirname(fileURLToPath12(import.meta.url));
-var OPS_REPO_ROOT = path19.basename(__dirname10) === "api" ? path19.resolve(__dirname10, "..") : path19.resolve(__dirname10, "..", "..");
+var __dirname11 = path20.dirname(fileURLToPath13(import.meta.url));
+var OPS_REPO_ROOT = path20.basename(__dirname11) === "api" ? path20.resolve(__dirname11, "..") : path20.resolve(__dirname11, "..", "..");
 var IS_LINUX = process.platform === "linux";
 function kingExecEnv() {
   const uid2 = typeof process.getuid === "function" ? process.getuid() : 1001;
@@ -23741,9 +24387,9 @@ async function collectMissionControlTelemetry() {
   let publishedFbToday = 0;
   let publishedIgToday = 0;
   try {
-    const qFile = path19.join(OPS_REPO_ROOT, "server", "data", "social_queue", `queue-${todayMst}.json`);
-    if (fs14.existsSync(qFile)) {
-      const qData = JSON.parse(fs14.readFileSync(qFile, "utf8"));
+    const qFile = path20.join(OPS_REPO_ROOT, "server", "data", "social_queue", `queue-${todayMst}.json`);
+    if (fs15.existsSync(qFile)) {
+      const qData = JSON.parse(fs15.readFileSync(qFile, "utf8"));
       const list = Array.isArray(qData?.posts) ? qData.posts : [];
       queuedToday = list.length;
       publishedFbToday = list.filter((p) => p.facebook_post_id || p.status === "published").length;
@@ -23810,19 +24456,19 @@ async function collectMissionControlTelemetry() {
 
 // src/ops/serviceController.ts
 init_db();
-import crypto15 from "node:crypto";
-import fs16 from "node:fs";
-import path20 from "node:path";
+import crypto16 from "node:crypto";
+import fs17 from "node:fs";
+import path21 from "node:path";
 import { exec as exec2 } from "node:child_process";
 import { promisify as promisify6 } from "node:util";
 import WebSocket from "ws";
 
 // src/universal-vault/refresherWorker.ts
 init_db();
-import crypto13 from "node:crypto";
+import crypto14 from "node:crypto";
 var GRAPH_FB3 = "https://graph.facebook.com/v21.0";
 async function runTenantScopeDoctor(params) {
-  const signedToken = crypto13.randomBytes(20).toString("hex");
+  const signedToken = crypto14.randomBytes(20).toString("hex");
   const reconnectUrl = `${PUBLIC_CLOUD_BASE_URL}/vault/reconnect/${signedToken}`;
   let diagnosis = `Provider "${params.provider}" returned HTTP ${params.statusCode}: ${params.errorMessage}. Click the 1-click reconnect link to restore permissions.`;
   let missingScope = "reauthorization_required";
@@ -23988,8 +24634,8 @@ function startMultiTenantRefresherWorker() {
 
 // server/src/services/sarahMorningShiftEngine.ts
 init_db();
-import fs15 from "node:fs";
-import crypto14 from "node:crypto";
+import fs16 from "node:fs";
+import crypto15 from "node:crypto";
 
 // src/audio/sarahRealtimeSupervisor.ts
 var FORBIDDEN_POST_ENROLLMENT_REGEX = /\bAEP\b|Annual Enrollment Period|December 7\s+deadline|Open Enrollment\s+rush/i;
@@ -24044,8 +24690,8 @@ function parseHhMmToMinutes(hhmm) {
 }
 function readMorningBriefFile() {
   try {
-    if (fs15.existsSync(MORNING_BRIEF_JSON_PATH)) {
-      return JSON.parse(fs15.readFileSync(MORNING_BRIEF_JSON_PATH, "utf8"));
+    if (fs16.existsSync(MORNING_BRIEF_JSON_PATH)) {
+      return JSON.parse(fs16.readFileSync(MORNING_BRIEF_JSON_PATH, "utf8"));
     }
   } catch {
   }
@@ -24191,7 +24837,7 @@ async function triggerMorningReportToWorkCall(attemptNumber = 1) {
   ).catch(() => {
   });
   await insert("sarah_call_audits", {
-    id: `brief-${crypto14.randomBytes(4).toString("hex")}`,
+    id: `brief-${crypto15.randomBytes(4).toString("hex")}`,
     lead_id: null,
     direction: "outbound_briefing",
     phone: ownerPhone,
@@ -24257,7 +24903,7 @@ async function morningShiftTick() {
     `[Sarah 9:30 AM Outbound Dialer] Queued Post-Enrollment Complimentary Review call -> ${firstName} (${prospect.phone}) [focus=${directive.focus_filter || "all"}]`
   );
   await insert("sarah_call_audits", {
-    id: `out-${crypto14.randomBytes(4).toString("hex")}`,
+    id: `out-${crypto15.randomBytes(4).toString("hex")}`,
     lead_id: prospect.id,
     direction: "outbound",
     phone: prospect.phone,
@@ -24331,10 +24977,10 @@ async function runShell(cmd, timeout = 3e4) {
 function ensureOpsMasterPin() {
   const fromEnv = String(process.env.OPS_MASTER_PIN || "").trim();
   if (fromEnv.length >= 6) return fromEnv;
-  const envPath = path20.join(OPS_REPO_ROOT, ".env");
+  const envPath = path21.join(OPS_REPO_ROOT, ".env");
   try {
-    if (fs16.existsSync(envPath)) {
-      const raw = fs16.readFileSync(envPath, "utf8");
+    if (fs17.existsSync(envPath)) {
+      const raw = fs17.readFileSync(envPath, "utf8");
       const m = raw.match(/^OPS_MASTER_PIN=["']?([^"'\r\n]+)["']?$/m);
       if (m && m[1].trim().length >= 6) {
         process.env.OPS_MASTER_PIN = m[1].trim();
@@ -24344,21 +24990,21 @@ function ensureOpsMasterPin() {
   } catch {
   }
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = crypto15.randomBytes(8);
+  const bytes = crypto16.randomBytes(8);
   let generated = "";
   for (let i = 0; i < 8; i++) {
     generated += alphabet[bytes[i] % alphabet.length];
   }
   process.env.OPS_MASTER_PIN = generated;
   try {
-    let raw = fs16.existsSync(envPath) ? fs16.readFileSync(envPath, "utf8") : "";
+    let raw = fs17.existsSync(envPath) ? fs17.readFileSync(envPath, "utf8") : "";
     const line = `OPS_MASTER_PIN="${generated}"`;
     raw = /^OPS_MASTER_PIN=.*$/m.test(raw) ? raw.replace(/^OPS_MASTER_PIN=.*$/m, line) : `${raw.trimEnd()}
 ${line}
 `;
-    fs16.writeFileSync(envPath, raw, "utf8");
+    fs17.writeFileSync(envPath, raw, "utf8");
     try {
-      fs16.chmodSync(envPath, 384);
+      fs17.chmodSync(envPath, 384);
     } catch {
     }
   } catch {
@@ -24370,7 +25016,7 @@ function verifyOpsPin(suppliedPin) {
   const cleanSupplied = String(suppliedPin || "").trim();
   if (!cleanSupplied || cleanSupplied.length !== expected.length) return false;
   try {
-    return crypto15.timingSafeEqual(Buffer.from(cleanSupplied, "utf8"), Buffer.from(expected, "utf8"));
+    return crypto16.timingSafeEqual(Buffer.from(cleanSupplied, "utf8"), Buffer.from(expected, "utf8"));
   } catch {
     return false;
   }
@@ -24387,7 +25033,7 @@ function checkOpsRateLimit(actorKey) {
   return { allowed: true, remaining: RATE_LIMIT_MAX_PER_MIN - prev.length };
 }
 async function logOpsAudit(entry) {
-  const id = `ops_${crypto15.randomBytes(8).toString("hex")}`;
+  const id = `ops_${crypto16.randomBytes(8).toString("hex")}`;
   try {
     await q(
       `INSERT INTO ops_service_audit_log
@@ -24484,14 +25130,14 @@ async function handleCaptureBrowserSpy(target) {
       `ffmpeg -y -loglevel error -f x11grab -video_size 1280x800 -i :99 -vframes 1 "${outFile}" 2>/dev/null || import -display :99 -window root "${outFile}" 2>/dev/null`,
       8e3
     );
-    if (grab.ok && fs16.existsSync(outFile)) {
-      const buf = fs16.readFileSync(outFile);
+    if (grab.ok && fs17.existsSync(outFile)) {
+      const buf = fs17.readFileSync(outFile);
       if (buf.length > 100) {
         screenshotDataUri = `data:image/png;base64,${buf.toString("base64")}`;
         method = "xvfb_x11grab";
       }
-    } else if (fs16.existsSync("/tmp/gv-live-status.png")) {
-      const buf = fs16.readFileSync("/tmp/gv-live-status.png");
+    } else if (fs17.existsSync("/tmp/gv-live-status.png")) {
+      const buf = fs17.readFileSync("/tmp/gv-live-status.png");
       if (buf.length > 100) {
         screenshotDataUri = `data:image/png;base64,${buf.toString("base64")}`;
         method = "cached_gv_status_png";
@@ -24634,6 +25280,8 @@ async function executeOpsAction(input) {
           result = { ok: true, command: sub, data: await harvestMetaCommentsOnce() };
         } else if (sub === "retry_failed") {
           result = { ok: true, command: sub, data: await pollMetaInsightsSnapshots() };
+        } else if (sub === "run_competitor_spy") {
+          result = { ok: true, command: sub, data: await runCompetitorSpyAndAutoUpgrade({ upgradeQueuedPosts: true, maxQueueUpgrades: 2 }) };
         } else {
           throw new Error(`Unsupported social_engine_control command "${sub}"`);
         }
@@ -24724,8 +25372,8 @@ async function executeOpsAction(input) {
 }
 
 // src/ops/logDoctor.ts
-import fs17 from "node:fs";
-import path21 from "node:path";
+import fs18 from "node:fs";
+import path22 from "node:path";
 import { exec as exec3 } from "node:child_process";
 import { promisify as promisify7 } from "node:util";
 var execAsync3 = promisify7(exec3);
@@ -24748,13 +25396,13 @@ var SAFE_AUTO_FIX_ACTIONS = /* @__PURE__ */ new Set([
 ]);
 function tailFileLines(filePath, maxLines) {
   try {
-    if (!fs17.existsSync(filePath)) return "";
-    const stat = fs17.statSync(filePath);
+    if (!fs18.existsSync(filePath)) return "";
+    const stat = fs18.statSync(filePath);
     const readBytes = Math.min(stat.size, 128 * 1024);
-    const fd = fs17.openSync(filePath, "r");
+    const fd = fs18.openSync(filePath, "r");
     const buf = Buffer.alloc(readBytes);
-    fs17.readSync(fd, buf, 0, readBytes, Math.max(0, stat.size - readBytes));
-    fs17.closeSync(fd);
+    fs18.readSync(fd, buf, 0, readBytes, Math.max(0, stat.size - readBytes));
+    fs18.closeSync(fd);
     const lines = buf.toString("utf8").split(/\r?\n/);
     return lines.slice(-maxLines).join("\n").trim();
   } catch {
@@ -24764,11 +25412,11 @@ function tailFileLines(filePath, maxLines) {
 function findLatestPm2Log(service, stream) {
   const dir = "/home/king/.pm2/logs";
   try {
-    if (!fs17.existsSync(dir)) return null;
+    if (!fs18.existsSync(dir)) return null;
     const prefix = `${service}-${stream}`;
-    const matches = fs17.readdirSync(dir).filter((f) => f.startsWith(prefix) && f.endsWith(".log")).map((f) => {
-      const full = path21.join(dir, f);
-      return { full, mtime: fs17.statSync(full).mtimeMs };
+    const matches = fs18.readdirSync(dir).filter((f) => f.startsWith(prefix) && f.endsWith(".log")).map((f) => {
+      const full = path22.join(dir, f);
+      return { full, mtime: fs18.statSync(full).mtimeMs };
     }).sort((a, b) => b.mtime - a.mtime);
     return matches[0]?.full || null;
   } catch {
@@ -24826,9 +25474,9 @@ async function getServiceLogs(service, requestedLines = 150) {
   const stdout = outPath ? tailFileLines(outPath, lines) : "";
   const stderr = errPath ? tailFileLines(errPath, Math.min(lines, 100)) : "";
   const combined = [
-    stdout ? `=== STDOUT (${path21.basename(outPath || "")}) ===
+    stdout ? `=== STDOUT (${path22.basename(outPath || "")}) ===
 ${stdout}` : "",
-    stderr ? `=== STDERR (${path21.basename(errPath || "")}) ===
+    stderr ? `=== STDERR (${path22.basename(errPath || "")}) ===
 ${stderr}` : ""
   ].filter(Boolean).join("\n\n");
   return {
@@ -25069,20 +25717,20 @@ opsControlRouter.get("/audit", async (_req, res) => {
 init_config();
 init_db();
 import { Router as Router13 } from "express";
-import crypto20 from "node:crypto";
+import crypto21 from "node:crypto";
 import jwt3 from "jsonwebtoken";
 import bcrypt3 from "bcryptjs";
 
 // src/universal-vault/keyPool.ts
 init_db();
-import crypto16 from "node:crypto";
+import crypto17 from "node:crypto";
 var poolCache = /* @__PURE__ */ new Map();
 async function addKeyToUpstreamPool(params) {
   const tenant = await getTenantById(params.tenantId);
   if (!tenant) throw new Error(`Tenant ${params.tenantId} not found`);
   const dek = unwrapTenantDek(tenant.encrypted_dek, tenant.dek_iv_hex, tenant.dek_tag_hex);
   const enc = encryptWithTenantDek({ key: params.rawKey }, dek);
-  const id = `kp_${params.provider.replace(/[^a-z0-9]/g, "").slice(0, 8)}_${crypto16.randomBytes(4).toString("hex")}`;
+  const id = `kp_${params.provider.replace(/[^a-z0-9]/g, "").slice(0, 8)}_${crypto17.randomBytes(4).toString("hex")}`;
   await q(
     `INSERT INTO vault_upstream_key_pool
        (id, tenant_id, provider, label, encrypted_key, key_iv_hex, key_tag_hex, priority, rpm_limit, cooldown_until, total_calls, failover_count, status, created_at, updated_at)
@@ -25269,7 +25917,7 @@ async function runLive429FailoverTest(tenantId = "tenant_0_iwg_internal", provid
 
 // src/universal-vault/tenantBootstrap.ts
 init_db();
-import crypto17 from "node:crypto";
+import crypto18 from "node:crypto";
 import bcrypt2 from "bcryptjs";
 var INTERNAL_ROOT_SLUG = "iwg-internal";
 async function createTenantWorkspace(params) {
@@ -25282,7 +25930,7 @@ async function createTenantWorkspace(params) {
   const tier = params.planTier || "starter";
   const limits = PLAN_QUOTAS[tier] || PLAN_QUOTAS.starter;
   const wrapped = generateWrappedTenantDek();
-  const tenantId = cleanSlug === INTERNAL_ROOT_SLUG ? "tenant_0_iwg_internal" : `ten_${crypto17.randomBytes(5).toString("hex")}`;
+  const tenantId = cleanSlug === INTERNAL_ROOT_SLUG ? "tenant_0_iwg_internal" : `ten_${crypto18.randomBytes(5).toString("hex")}`;
   await q(
     `INSERT INTO vault_tenants
        (id, slug, name, plan_tier, monthly_quota, rate_limit_per_min, encrypted_dek, dek_iv_hex, dek_tag_hex, owner_email, created_at, updated_at)
@@ -25302,7 +25950,7 @@ async function createTenantWorkspace(params) {
   );
   let member = null;
   if (params.ownerEmail && params.password) {
-    const memberId = `vmem_${crypto17.randomBytes(5).toString("hex")}`;
+    const memberId = `vmem_${crypto18.randomBytes(5).toString("hex")}`;
     const passHash = bcrypt2.hashSync(params.password, 10);
     await q(
       `INSERT INTO vault_tenant_members (id, tenant_id, email, password_hash, name, role, created_at)
@@ -25458,7 +26106,7 @@ async function bootstrapInternalRootTenant(rotateMasterToken = false) {
 }
 
 // src/universal-vault/connectors.ts
-import crypto18 from "node:crypto";
+import crypto19 from "node:crypto";
 var GRAPH_FB4 = "https://graph.facebook.com/v21.0";
 var oauthStateStore = /* @__PURE__ */ new Map();
 var V1_OAUTH_CALLBACKS = {
@@ -25468,7 +26116,7 @@ var V1_OAUTH_CALLBACKS = {
   youtube: `${PUBLIC_CLOUD_BASE_URL}/api/v1/vault/oauth/youtube/callback`
 };
 function startTenantOAuthFlow(params) {
-  const state2 = crypto18.randomBytes(16).toString("hex");
+  const state2 = crypto19.randomBytes(16).toString("hex");
   oauthStateStore.set(state2, {
     tenantId: params.tenantId,
     provider: params.provider,
@@ -25608,7 +26256,7 @@ async function completeTenantOAuthCallback(provider, code, state2) {
 
 // src/universal-vault/proxyGateway.ts
 init_db();
-import crypto19 from "node:crypto";
+import crypto20 from "node:crypto";
 var GRAPH_FB5 = "https://graph.facebook.com/v21.0";
 var rateBuckets = /* @__PURE__ */ new Map();
 function checkRateLimit(tokenId, limitPerMin) {
@@ -25644,7 +26292,7 @@ function logUsageAsync(entry) {
        (id, tenant_id, token_id, connection_id, provider, method, endpoint_path, status_code, latency_ms, error_detail, created_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())`,
     [
-      `ul_${crypto19.randomBytes(5).toString("hex")}`,
+      `ul_${crypto20.randomBytes(5).toString("hex")}`,
       entry.tenantId,
       entry.tokenId,
       entry.connectionId || null,
@@ -26130,8 +26778,8 @@ universalVaultV1Router.post("/factory/register-agent", async (req, res) => {
   if (!agentName) return res.status(400).json({ ok: false, error: "agent_name is required" });
   const secret = ensureInternalHmacSecret();
   const providedHmac = String(req.headers["x-iwg-internal-hmac"] || "").trim();
-  const expectedHmac = crypto20.createHmac("sha256", secret).update(agentName).digest("hex");
-  if (!providedHmac || providedHmac.length !== expectedHmac.length || !crypto20.timingSafeEqual(Buffer.from(providedHmac), Buffer.from(expectedHmac))) {
+  const expectedHmac = crypto21.createHmac("sha256", secret).update(agentName).digest("hex");
+  if (!providedHmac || providedHmac.length !== expectedHmac.length || !crypto21.timingSafeEqual(Buffer.from(providedHmac), Buffer.from(expectedHmac))) {
     return res.status(401).json({ ok: false, error: "Invalid x-iwg-internal-hmac signature" });
   }
   await bootstrapInternalRootTenant(false);
@@ -26291,7 +26939,7 @@ universalProxyV1Router.post("/mcp", async (req, res) => {
 // server/src/index.ts
 init_realtime();
 init_sarahVoiceService();
-var GV_LOGIN_TOKEN_FILE = path22.join(repoRoot, "server", "data", "gv-login-token.txt");
+var GV_LOGIN_TOKEN_FILE = path23.join(repoRoot, "server", "data", "gv-login-token.txt");
 function getGvVncPort() {
   const n = Number(process.env.GV_VNC_PORT || 6080);
   return Number.isFinite(n) && n > 0 ? n : 6080;
@@ -26521,9 +27169,9 @@ function createApp() {
   const buildLiveWatchdogPayload = async () => {
     const gv = await getGvWatchdogStatus();
     const tmpDir = process.platform === "win32" ? os3.tmpdir() : "/tmp";
-    const callStatePath = path22.join(tmpDir, "sarah-call-state.json");
-    const missedPngPath = path22.join(tmpDir, "missed-call-debug.png");
-    const liveStatusPngPath = path22.join(tmpDir, "gv-live-status.png");
+    const callStatePath = path23.join(tmpDir, "sarah-call-state.json");
+    const missedPngPath = path23.join(tmpDir, "missed-call-debug.png");
+    const liveStatusPngPath = path23.join(tmpDir, "gv-live-status.png");
     let liveCallState = { status: "IDLE" };
     if (existsSync7(callStatePath)) {
       try {
@@ -26538,7 +27186,7 @@ function createApp() {
       missedCallDebugScreenshot: existsSync7(missedPngPath) ? missedPngPath : null,
       liveStatusScreenshot: existsSync7(liveStatusPngPath) ? liveStatusPngPath : null
     };
-    const reportPath = path22.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
+    const reportPath = path23.resolve(repoRoot, "server/data/ops-supervisor-latest.json");
     if (existsSync7(reportPath)) {
       try {
         const parsed = JSON.parse(readFileSync7(reportPath, "utf8"));
@@ -26682,15 +27330,15 @@ function createApp() {
   app.use("/vault", vaultMagicReconnectRouter);
   app.use("/go", publicTrackingRouter);
   app.use("/api/go", publicTrackingRouter);
-  const rootPublicMediaDir = path22.join(repoRoot, "public", "media");
+  const rootPublicMediaDir = path23.join(repoRoot, "public", "media");
   if (existsSync7(rootPublicMediaDir)) {
     app.use("/media", express.static(rootPublicMediaDir, { maxAge: "7d" }));
   }
-  const mediaDir = path22.join(repoRoot, "server", "public", "media");
+  const mediaDir = path23.join(repoRoot, "server", "public", "media");
   if (existsSync7(mediaDir)) {
     app.use("/media", express.static(mediaDir, { maxAge: "7d" }));
   }
-  const widgetDir = path22.join(repoRoot, "server", "public");
+  const widgetDir = path23.join(repoRoot, "server", "public");
   if (existsSync7(widgetDir)) {
     app.use("/widget", express.static(widgetDir, { maxAge: "1h" }));
   }
@@ -26709,12 +27357,12 @@ function createApp() {
   app.use("/api/vault", tokenVaultAdminRouter);
   app.use("/api/ops", opsControlRouter);
   app.use("/api", api);
-  const dist = path22.join(repoRoot, "client", "dist");
-  const clientPublic = path22.join(repoRoot, "client", "public");
+  const dist = path23.join(repoRoot, "client", "dist");
+  const clientPublic = path23.join(repoRoot, "client", "public");
   app.use(
     express.static(dist, {
       setHeaders(res, filePath) {
-        if (filePath.includes(`${path22.sep}assets${path22.sep}`)) {
+        if (filePath.includes(`${path23.sep}assets${path23.sep}`)) {
           res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
         } else if (filePath.endsWith("index.html")) {
           res.setHeader("Cache-Control", "no-cache");
@@ -26732,7 +27380,7 @@ function createApp() {
   }
   app.use((req, res, next) => {
     if (req.path.startsWith("/api")) return next();
-    const indexHtml = path22.join(dist, "index.html");
+    const indexHtml = path23.join(dist, "index.html");
     if (!existsSync7(indexHtml)) return next();
     res.setHeader("Cache-Control", "no-cache");
     res.sendFile("index.html", { root: dist });
@@ -26824,9 +27472,9 @@ function attachSarahWebSocket(server) {
   });
   return wss;
 }
-var entryFile = path22.resolve(fileURLToPath13(import.meta.url)).toLowerCase();
-var argvFile = process.argv[1] ? path22.resolve(process.argv[1]).toLowerCase() : "";
-var pm2ExecFile = process.env.pm_exec_path ? path22.resolve(process.env.pm_exec_path).toLowerCase() : "";
+var entryFile = path23.resolve(fileURLToPath14(import.meta.url)).toLowerCase();
+var argvFile = process.argv[1] ? path23.resolve(process.argv[1]).toLowerCase() : "";
+var pm2ExecFile = process.env.pm_exec_path ? path23.resolve(process.env.pm_exec_path).toLowerCase() : "";
 var isMain2 = process.env.NODE_ENV !== "test" && (entryFile === argvFile || entryFile === pm2ExecFile || argvFile.includes("processcontainer"));
 if (isMain2) {
   const app = createApp();

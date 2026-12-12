@@ -747,3 +747,26 @@ CREATE TABLE IF NOT EXISTS social_used_image_vault (
 CREATE INDEX IF NOT EXISTS idx_social_vault_dhash ON social_used_image_vault(perceptual_dhash_64);
 CREATE INDEX IF NOT EXISTS idx_social_vault_scene ON social_used_image_vault(activity_slug, setting_slug, burned_at DESC);
 CREATE INDEX IF NOT EXISTS idx_social_vault_platform ON social_used_image_vault(platform, burned_at DESC);
+
+-- ============================================================================
+-- AUTONOMOUS COMPETITOR AD SPY & AUTO-BEAT CREATIVE UPGRADER
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS social_competitor_benchmarks (
+  id TEXT PRIMARY KEY,
+  competitor_name TEXT NOT NULL,
+  ad_archive_id TEXT NOT NULL UNIQUE,
+  days_running INTEGER NOT NULL DEFAULT 14,
+  variant_count INTEGER NOT NULL DEFAULT 1,
+  detected_format TEXT NOT NULL DEFAULT 'image',
+  extracted_hook_structure TEXT NOT NULL,
+  visual_layout_recipe JSONB NOT NULL DEFAULT '{}'::jsonb,
+  pain_point_category TEXT NOT NULL,
+  benchmark_strength_score NUMERIC NOT NULL DEFAULT 88,
+  iwg_counter_formula TEXT NOT NULL,
+  captured_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE social_campaigns_posts ADD COLUMN IF NOT EXISTS beating_benchmark_id TEXT;
+ALTER TABLE social_campaigns_posts ADD COLUMN IF NOT EXISTS auto_upgraded_count INTEGER NOT NULL DEFAULT 0;
+
+CREATE INDEX IF NOT EXISTS idx_comp_bench_score ON social_competitor_benchmarks(benchmark_strength_score DESC, captured_at DESC);
